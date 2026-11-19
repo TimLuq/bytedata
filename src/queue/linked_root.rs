@@ -272,14 +272,15 @@ impl<'a> LinkedRoot<'a> {
         if !other.chamber.is_empty() {
             #[allow(clippy::mem_replace_with_default)]
             let chamber = core::mem::replace(&mut other.chamber, ByteData::empty());
-            other.count -= 1;
             // SAFETY: if the pointer is non-null it points to a valid `LinkedNodeLeaf`.
             if let Some(fst) = unsafe { other.first.as_mut() } {
                 if let Err(val) = fst.data.push_front(chamber) {
                     self.push_back(val);
+                    other.count -= 1;
                 }
             } else {
                 self.push_back(chamber);
+                other.count -= 1;
             }
             if other.count == 0 {
                 return;
