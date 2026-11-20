@@ -540,6 +540,15 @@ impl<'a> From<StringData<'a>> for String {
     }
 }
 
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+impl<'a> From<StringData<'a>> for std::ffi::OsString {
+    #[inline]
+    fn from(dat: StringData<'a>) -> Self {
+        String::from(dat).into()
+    }
+}
+
 #[cfg(feature = "alloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 impl<'a> From<StringData<'a>> for Cow<'a, str> {
