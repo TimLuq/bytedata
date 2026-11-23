@@ -468,6 +468,15 @@ impl AsRef<str> for StringData<'_> {
     }
 }
 
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+impl AsRef<std::ffi::OsStr> for StringData<'_> {
+    #[inline]
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        std::ffi::OsStr::new(self.as_str())
+    }
+}
+
 impl Deref for StringData<'_> {
     type Target = str;
     #[inline]
