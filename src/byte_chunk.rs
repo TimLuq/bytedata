@@ -96,7 +96,16 @@ impl ByteChunk {
             return &[];
         }
         // SAFETY: `len` is within bounds.
-        unsafe { core::slice::from_raw_parts(self.data.as_ptr(), self.len as usize) }
+        unsafe { core::slice::from_raw_parts(self.data.as_ptr(), len) }
+    }
+
+    /// Get the bytes of the `ByteChunk` as a slice.
+    #[inline]
+    #[must_use]
+    pub const fn as_mut_slice(&mut self) -> &mut [u8] {
+        let len = self.len as usize;
+        // SAFETY: `len` is within bounds.
+        unsafe { core::slice::from_raw_parts_mut(self.data.as_mut_ptr(), len) }
     }
 
     /// Get the number bytes of the `ByteChunk`.
@@ -204,6 +213,20 @@ impl<T: core::ops::Deref<Target = [u8]>> PartialEq<T> for ByteChunk {
     }
 }
 
+impl AsRef<[u8]> for ByteChunk {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl AsMut<[u8]> for ByteChunk {
+    #[inline]
+    fn as_mut(&mut self) -> &mut [u8] {
+        self.as_mut_slice()
+    }
+}
+
 impl core::ops::Deref for ByteChunk {
     type Target = [u8];
 
@@ -211,6 +234,14 @@ impl core::ops::Deref for ByteChunk {
     fn deref(&self) -> &[u8] {
         // SAFETY: `len` is within bounds if it hasn't been modified.
         unsafe { core::slice::from_raw_parts(self.data.as_ptr(), self.len as usize) }
+    }
+}
+
+impl core::ops::DerefMut for ByteChunk {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: `len` is within bounds if it hasn't been modified.
+        unsafe { core::slice::from_raw_parts_mut(self.data.as_mut_ptr(), self.len as usize) }
     }
 }
 

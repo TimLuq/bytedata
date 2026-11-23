@@ -106,9 +106,21 @@ impl<T: Copy> DataKind<T> {
             return Kind::External;
         }
 
+        // in alloc mode `zeroed` are treated as `Shared`.
         #[cfg(feature = "alloc")]
         if base_kind.trailing_zeros() >= 2 {
             return Kind::Shared;
+        }
+
+        // in non-alloc mode, a zeroed 16-byte struct is treated as a Chunk.
+        #[cfg(not(feature = "alloc"))]
+        if const { core::mem::size_of::<Self>() == 16 }
+            && crate::const_eq(
+                unsafe { &*(self as *const Self).cast::<[u8; 16]>() }.as_slice(),
+                [0_u8; 16].as_slice(),
+            )
+        {
+            return Kind::Chunk;
         }
 
         #[cfg(not(feature = "alloc"))]
@@ -244,6 +256,10 @@ impl<'a> ByteData<'a> {
     }
 
     /// Creates a `ByteData` from a slice of bytes. The slice must be 14 bytes or less. If the slice is larger, this will panic.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the slice is larger than 14.
     #[inline]
     #[must_use]
     pub const fn from_chunk_slice(dat: &[u8]) -> Self {
@@ -272,6 +288,10 @@ impl<'a> ByteData<'a> {
     }
 
     /// Creates a `ByteData` from an array of bytes. The array must be 14 bytes or less. If the array is larger, this will panic.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the array is larger than 14.
     #[inline]
     #[must_use]
     pub const fn from_chunk<const L: usize>(dat: &[u8; L]) -> Self {
@@ -282,6 +302,24 @@ impl<'a> ByteData<'a> {
                 chunk: WrappedChunk {
                     kind: KIND_CHUNK_MASK,
                     data: crate::byte_chunk::ByteChunk::from_array(dat),
+                },
+            }
+        }
+    }
+
+    /// Creates a `ByteData` from a prepared [`ByteChunk`].
+    ///
+    /// [`ByteChunk`]: crate::ByteChunk
+    #[inline]
+    #[must_use]
+    pub const fn from_byte_chunk(data: crate::ByteChunk) -> Self {
+        if data.is_empty() {
+            Self::empty()
+        } else {
+            Self {
+                chunk: WrappedChunk {
+                    kind: KIND_CHUNK_MASK,
+                    data,
                 },
             }
         }
