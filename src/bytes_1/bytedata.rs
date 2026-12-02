@@ -54,36 +54,44 @@ impl<'a> From<ByteData<'a>> for bytes::Bytes {
                     };
                     tval.slice(start..(start + extb.len()))
                 });
-                ret.unwrap_or_else(|| Self::copy_from_slice(ext.as_slice()))
+                if let Some(ret) = ret {
+                    return ret;
+                }
+                if ext.len() < 256 {
+                    return Self::copy_from_slice(ext.as_slice());
+                }
+                Self::from_owner(ext)
             }
         }
     }
 }
 
-#[cfg(all(not(feature = "bytes_1_safe"), feature = "alloc"))]
-#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
-#[cfg_attr(docsrs, doc(cfg(feature = "bytes_1")))]
-impl From<bytes::Bytes> for ByteData<'_> {
-    fn from(dat: bytes::Bytes) -> Self {
-        let b = unsafe { core::mem::transmute::<&bytes::Bytes, &super::SBytes>(&dat) };
-        if !b.data.load(core::sync::atomic::Ordering::Relaxed).is_null() {
-            Self::from_shared(dat.into())
-        } else {
-            // if the order of the fields in `bytes::Bytes` or `bytes::Vtable` changes this will leak due to `forget`, which is better than crashing I guess
-            let ret = Self::from_static(unsafe { core::slice::from_raw_parts(b.ptr, b.len) });
-            core::mem::forget(dat);
-            ret
-        }
-    }
-}
-
-#[cfg(all(feature = "bytes_1_safe", feature = "alloc"))]
+#[cfg(feature = "alloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 #[cfg_attr(docsrs, doc(cfg(feature = "bytes_1")))]
 impl From<bytes::Bytes> for ByteData<'_> {
     #[inline]
     fn from(dat: bytes::Bytes) -> Self {
-        Self::from_shared(dat.into())
+        if dat.len() < crate::ByteChunk::LEN {
+            return Self::from_chunk_slice(dat.as_ref());
+        }
+
+        // check if the bytes::Bytes doesn't have owned data (is non-static)
+        #[cfg(all(not(feature = "bytes_1_safe"), feature = "bytes_1_unsafe"))]
+        {
+            const _: () = assert!(size_of::<bytes::Bytes>() == size_of::<super::SBytes>());
+            let b = unsafe { core::mem::transmute::<&bytes::Bytes, &super::SBytes>(&dat) };
+            if b.data.load(core::sync::atomic::Ordering::Acquire).is_null() {
+                let ret = Self::from_static(unsafe { core::slice::from_raw_parts(dat.as_ptr(), dat.len()) });
+                core::mem::forget(dat);
+                return ret;
+            }
+        }
+        
+        if dat.len() < 256 {
+            return Self::from_shared(dat.into())
+        }
+        Self::from_external(dat)
     }
 }
 

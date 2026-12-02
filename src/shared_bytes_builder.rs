@@ -1,5 +1,11 @@
 use crate::{SharedBytes, SharedBytesMeta};
 
+pub(super) const MAX_CAP: usize = if isize::BITS <= 32 {
+    isize::MAX as usize
+} else {
+    0xFFFF_FFFF
+};
+
 /// A builder for `SharedBytes`.
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub struct SharedBytesBuilder {
@@ -80,11 +86,6 @@ impl SharedBytesBuilder {
     }
 
     const fn cap_check(cap: usize, alignment: usize) -> usize {
-        const MAX_CAP: usize = if isize::BITS <= 32 {
-            isize::MAX as usize
-        } else {
-            0xFFFF_FFFF
-        };
         let alignment = if alignment < core::mem::align_of::<SharedBytesMeta>() {
             core::mem::align_of::<SharedBytesMeta>()
         } else {
@@ -122,7 +123,7 @@ impl SharedBytesBuilder {
             return Self::with_alignment(alignment);
         }
         assert!(alignment <= 512, "SharedBytesBuilder::with_aligned_capacity: alignment must be less than or equal to 512");
-        let align = Self::cap_check(cap, core::mem::align_of::<SharedBytesMeta>());
+        let align = Self::cap_check(cap, alignment);
         let align2 = alignment.next_power_of_two();
         assert!(
             align2 == alignment,
@@ -155,13 +156,13 @@ impl SharedBytesBuilder {
     #[inline]
     pub(crate) fn reserve_extra(&mut self) {
         let off = self.off as usize;
-        if off == 0xFFFF_FFFF {
+        if off == MAX_CAP {
             return;
         }
         let new_len = if off >= 0x0000_8000 {
             (off & 0xFFFF_8000)
                 .saturating_add(0x0000_8000)
-                .min(0xFFFF_FFFF)
+                .min(MAX_CAP)
         } else {
             (off + 7).next_power_of_two()
         };
@@ -172,14 +173,19 @@ impl SharedBytesBuilder {
     #[inline]
     pub fn reserve(&mut self, additional: usize) {
         let off = self.off as usize;
-        if off == 0xFFFF_FFFF || additional == 0 {
+        if off == MAX_CAP || additional == 0 {
             return;
         }
         let new_off = off.saturating_add(additional);
-        let new_len = if new_off >= 0x0000_8000 {
-            (new_off & 0xFFFF_8000)
-                .saturating_add(0x0000_8000)
-                .min(0xFFFF_FFFF)
+        if new_off <= self.len as usize {
+            return;
+        }
+        // when 16k boundary is crossed, align to 16k chunks
+        let new_len = if new_off >= 0x0000_4000 {
+            (new_off & 0xFFFF_C000)
+                .saturating_add(0x0000_4000)
+                .max(off.saturating_mul(2) & 0xFFFF_C000)
+                .min(MAX_CAP)
         } else {
             new_off.next_power_of_two()
         };
@@ -204,8 +210,9 @@ impl SharedBytesBuilder {
             #[allow(clippy::unwrap_used)]
             let old_layout =
                 core::alloc::Layout::from_size_align(self.len as usize, self.align).unwrap();
+            let new_layout = core::alloc::Layout::from_size_align(new_len, self.align).unwrap();
             // SAFETY: `old_layout` is the layout of the old allocation.
-            let mut ptr = unsafe { alloc::alloc::realloc(self.dat, old_layout, new_len) };
+            let mut ptr = unsafe { alloc::alloc::realloc(self.dat, old_layout, new_layout.size()) };
             if ptr.is_null() {
                 #[allow(clippy::unwrap_used)]
                 let layout = core::alloc::Layout::from_size_align(new_len, self.align).unwrap();
@@ -247,7 +254,7 @@ impl SharedBytesBuilder {
 
             #[allow(clippy::panic)]
             let new_off = match off.checked_add(dat.len()) {
-                Some(new_off) if new_off <= 0xFFFF_FFFF => new_off,
+                Some(new_off) if new_off <= MAX_CAP => new_off,
                 _ => {
                     panic!("SharedBytesBuilder::extend_from_slice: slice too large to append to existing data");
                 }
@@ -258,7 +265,7 @@ impl SharedBytesBuilder {
                 let new_len = if new_off > 0x0000_8000 {
                     (new_off & 0xFFFF_8000)
                         .saturating_add(0x0000_8000)
-                        .min(0xFFFF_FFFF)
+                        .min(MAX_CAP)
                 } else {
                     new_off.next_power_of_two()
                 };
@@ -286,7 +293,7 @@ impl SharedBytesBuilder {
 
     /// Clear the buffer.
     #[inline]
-    pub fn clear(&mut self) {
+    pub const fn clear(&mut self) {
         if self.len == 0 {
             return;
         }
@@ -296,8 +303,8 @@ impl SharedBytesBuilder {
 
     /// Truncates the buffer. This method does nothing if the buffer contains less than `len` bytes.
     #[inline]
-    pub fn truncate(&mut self, len: usize) {
-        if self.len == 0 {
+    pub const fn truncate(&mut self, len: usize) {
+        if self.len == 0 || (self.off as usize) < len {
             return;
         }
         #[allow(clippy::cast_possible_truncation)]
@@ -372,6 +379,19 @@ impl SharedBytesBuilder {
         (self.len - data_off) as usize
     }
 
+    /// Returns the maximum number of additional bytes that can be written to the buffer.
+    #[inline]
+    #[must_use]
+    pub const fn max_available(&self) -> usize {
+        let data_off = SharedBytesMeta::compute_start_offset(self.align);
+        let data_off = if self.off > data_off {
+            self.off
+        } else {
+            data_off
+        };
+        MAX_CAP - (data_off as usize)
+    }
+
     /// Returns the number of bytes currently written to in the buffer.
     #[inline]
     #[must_use]
@@ -430,8 +450,33 @@ impl SharedBytesBuilder {
     /// # Panics
     ///
     /// Panics if the `fun` function returns a length greater than the reserved capacity.
+    #[deprecated(note = "Use `apply_unfilled_uninit` instead", since = "0.1.23")]
     #[inline]
     pub fn apply_unfilled<R, F>(&mut self, fun: F) -> R
+    where
+        F: FnOnce(&mut [core::mem::MaybeUninit<u8>]) -> (R, usize),
+    {
+        // SAFETY: We are zeroing the uninitialized memory before passing it to the user function
+        unsafe { self.apply_unfilled_uninit(|data| {
+            // SAFETY: We are zeroing the uninitialized memory before passing it to the user function.
+            unsafe { core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len()) };
+            fun(data)
+        }) }
+    }
+
+    /// Apply a function to the unused reserved bytes.
+    ///
+    /// The function is passed a mutable slice of `MaybeUninit<u8>` and returns a tuple of the return value and the number of bytes filled.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the `fun` function returns a length greater than the reserved capacity.
+    /// 
+    /// # Safety
+    ///
+    /// The caller must ensure that the function does not read uninitialized memory, write beyond the reserved capacity, or return a length greater than written.
+    #[inline]
+    pub unsafe fn apply_unfilled_uninit<R, F>(&mut self, fun: F) -> R
     where
         F: FnOnce(&mut [core::mem::MaybeUninit<u8>]) -> (R, usize),
     {
@@ -465,8 +510,42 @@ impl SharedBytesBuilder {
     /// # Panics
     ///
     /// Panics if the `fun` function returns a length greater than the reserved capacity.
+    /// 
+    /// # Safety
+    ///
+    /// The caller must ensure that the function does not read uninitialized memory, write beyond the reserved capacity, or return a length greater than written.
+    #[deprecated(note = "Use `apply_unfilled_uninit_async` instead", since = "0.1.23")]
     #[inline]
     pub async fn apply_unfilled_async<'l, R, Fut, Fun>(&'l mut self, fun: Fun) -> R
+    where
+        Fut: core::future::Future<Output = (R, usize)> + Send + 'l,
+        Fun: (FnOnce(core::pin::Pin<&'l mut [core::mem::MaybeUninit<u8>]>) -> Fut) + Send + 'l,
+    {
+        // SAFETY: We are zeroing the uninitialized memory before passing it to the user function.
+        unsafe { self.apply_unfilled_uninit_async(|data| {
+            /// SAFETY: temporarily get a mutable reference from the pinned slice to zero it out.
+            let data = core::pin::Pin::get_mut(data);
+            // SAFETY: We are zeroing the uninitialized memory before passing it to the user function.
+            unsafe { core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len()) };
+            // then re-pin the slice before passing it to the user function.
+            let data = core::pin::Pin::new(data);
+            fun(data)
+        }) }.await
+    }
+
+    /// Apply a function to the unused reserved bytes in an async context.
+    ///
+    /// The function is passed a pinned mutable slice of `MaybeUninit<u8>` and returns a future that when ready outputs a tuple of the final return value and the number of bytes filled.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the `fun` function returns a length greater than the reserved capacity.
+    /// 
+    /// # Safety
+    ///
+    /// The caller must ensure that the function does not read uninitialized memory, write beyond the reserved capacity, or return a length greater than written.
+    #[inline]
+    pub async unsafe fn apply_unfilled_uninit_async<'l, R, Fut, Fun>(&'l mut self, fun: Fun) -> R
     where
         Fut: core::future::Future<Output = (R, usize)> + Send + 'l,
         Fun: (FnOnce(core::pin::Pin<&'l mut [core::mem::MaybeUninit<u8>]>) -> Fut) + Send + 'l,
@@ -487,7 +566,7 @@ impl SharedBytesBuilder {
         let (ret, len) = fun(data).await;
         assert!(
             len <= maxlen,
-            "SharedBytesBuilder::apply_unfilled_async: returned length exceeds reserved capacity"
+            "SharedBytesBuilder::apply_unfilled_uninit_async: returned length exceeds reserved capacity"
         );
         #[allow(clippy::cast_possible_truncation)]
         {
@@ -583,8 +662,24 @@ impl From<&[u8]> for SharedBytesBuilder {
 impl core::iter::Extend<u8> for SharedBytesBuilder {
     #[inline]
     fn extend<I: IntoIterator<Item = u8>>(&mut self, iter: I) {
+        let iter = iter.into_iter();
+        let siz = match iter.size_hint() {
+            (min, Some(siz)) => min + (siz.saturating_sub(min) >> 2_u8),
+            (siz, None) => siz,
+        };
+        self.reserve(siz);
+        let mut count = 0;
+        let mut buff = [0_u8; 64];
         for i in iter {
-            self.extend_from_slice(&[i]);
+            buff[count] = i;
+            count += 1;
+            if count == buff.len() {
+                self.extend_from_slice(&buff);
+                count = 0;
+            }
+        }
+        if count > 0 {
+            self.extend_from_slice(&buff[..count]);
         }
     }
 }
@@ -592,8 +687,24 @@ impl core::iter::Extend<u8> for SharedBytesBuilder {
 impl<'a> core::iter::Extend<&'a u8> for SharedBytesBuilder {
     #[inline]
     fn extend<I: IntoIterator<Item = &'a u8>>(&mut self, iter: I) {
+        let iter = iter.into_iter();
+        let siz = match iter.size_hint() {
+            (min, Some(siz)) => min + (siz.saturating_sub(min) >> 2_u8),
+            (siz, None) => siz,
+        };
+        self.reserve(siz);
+        let mut count = 0;
+        let mut buff = [0_u8; 64];
         for i in iter {
-            self.extend_from_slice(core::slice::from_ref(i));
+            buff[count] = *i;
+            count += 1;
+            if count == buff.len() {
+                self.extend_from_slice(&buff);
+                count = 0;
+            }
+        }
+        if count > 0 {
+            self.extend_from_slice(&buff[..count]);
         }
     }
 }
@@ -647,9 +758,9 @@ impl core::fmt::UpperHex for SharedBytesBuilder {
 impl SharedBytesBuilder {
     /// Apply a function to the unused reserved bytes.
     #[inline]
-    pub fn apply_borrowed_buf<'this, R, F>(&'this mut self, fun: F) -> R
+    pub fn apply_borrowed_buf<R, F>(&mut self, fun: F) -> R
     where
-        F: FnOnce(&mut core::io::BorrowedBuf<'this>) -> R,
+        F: FnOnce(core::io::BorrowedCursor<'_, u8>) -> R,
     {
         let off = self.off as usize;
         let mut bb = if self.len == 0 {
@@ -663,10 +774,21 @@ impl SharedBytesBuilder {
             let data = unsafe { core::slice::from_raw_parts_mut(data, len) };
             core::io::BorrowedBuf::from(data)
         };
-        let ret = fun(&mut bb);
+        let ret = fun(bb.unfilled());
         #[allow(clippy::cast_possible_truncation)]
         let len = bb.len() as u32;
-        self.len += len;
+        self.off += len;
         ret
+    }
+}
+
+#[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+impl FromIterator<u8> for SharedBytesBuilder {
+    #[inline]
+    fn from_iter<T: IntoIterator<Item = u8>>(iter: T) -> Self {
+        let mut dat = Self::new();
+        dat.extend(iter);
+        dat
     }
 }

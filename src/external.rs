@@ -38,7 +38,7 @@ impl IntoExternalBytes for alloc::string::String {
 }
 
 /// A trait for types that can be used as external byte data.
-pub trait ExternalBytes: core::any::Any + Sync + Sized + 'static {
+pub trait ExternalBytes: core::any::Any + Send + Sync + Sized + 'static {
     /// The operations that can be performed on this type.
     const OPS: ExternalOps<Self>;
 }
@@ -67,11 +67,15 @@ impl ExternalBytes for alloc::boxed::Box<str> {
 pub(crate) struct ExtBytesWrapper {
     drop: Option<unsafe fn(*mut ())>,
     alloc: usize,
-    ref_count: core::sync::atomic::AtomicU32,
     kind: core::any::TypeId,
+    ref_count: crate::refcount::RefCount,
     align: u32,
 }
 
+/// An instance of an external byte data reference.
+/// 
+/// This struct is one level of indirection between the full frozen shared object
+/// and the tiny `ByteData` struct as it stores only a small inline representation of the data.
 pub(crate) struct ExtBytesRef {
     data: *const ExtBytesWrapper,
     ptr: *const u8,
@@ -104,15 +108,21 @@ impl<'a, T> TakeExtBytesInner<'a, T> {
         fun(self.data, self.slice)
     }
     #[inline]
-    pub(crate) fn into_inner(self) -> &'a mut T {
+    pub(crate) const fn into_inner(self) -> &'a mut T {
         self.data
     }
 }
 
 #[repr(C)]
+union ExtBytesData {
+    data: *mut ExtBytesRef,
+    _placeholder: u64,
+}
+
+#[repr(C)]
 pub(crate) struct ExtBytes {
     magic: [u8; 8],
-    data: *const ExtBytesRef,
+    data: ExtBytesData,
 }
 
 // SAFETY: `ExtBytes` is a transparent wrapper around an owned box to `ExtBytesRef`.
@@ -124,6 +134,35 @@ pub(crate) const KIND_EXT_BYTES: u8 = 0b0000_0011;
 
 impl ExtBytes {
     const MAGIC: [u8; 8] = [KIND_EXT_BYTES, 0, 0, 0, 0, 0, 0, 0];
+
+    #[inline(always)]
+    const fn clear_data(&mut self) {
+        self.data = ExtBytesData { data: core::ptr::null_mut() };
+    }
+    #[inline(always)]
+    const fn data(&self) -> *const ExtBytesRef {
+        unsafe { self.data.data }
+    }
+    #[inline(always)]
+    const unsafe fn data_ref(&self) -> &ExtBytesRef {
+        unsafe { &*self.data.data }
+    }
+    #[inline(always)]
+    const unsafe fn data_mut(&mut self) -> *mut ExtBytesRef {
+        unsafe { self.data.data }
+    }
+    #[inline(always)]
+    const fn is_null(&self) -> bool {
+        unsafe { self.data.data }.is_null()
+    }
+
+    #[inline(always)]
+    const fn new(data: *mut ExtBytesRef) -> Self {
+        Self {
+            magic: Self::MAGIC,
+            data: ExtBytesData { data },
+        }
+    }
 
     pub(crate) fn create<'a, T: IntoExternalBytes>(ext_bytes: T) -> crate::ByteData<'a> {
         let ext_bytes = ext_bytes.into();
@@ -192,7 +231,7 @@ impl ExtBytes {
                     >(<T::External>::OPS.drop)
                 },
                 alloc,
-                ref_count: core::sync::atomic::AtomicU32::new(1),
+                ref_count: crate::refcount::RefCount::new(1),
                 #[allow(clippy::cast_possible_truncation)]
                 align: align as u32,
                 kind: core::any::TypeId::of::<T::External>(),
@@ -207,23 +246,20 @@ impl ExtBytes {
             alloc::boxed::Box::into_raw(alloc::boxed::Box::new(ExtBytesRef { data, ptr, len }));
 
         crate::ByteData {
-            external: core::mem::ManuallyDrop::new(Self {
-                magic: Self::MAGIC,
-                data,
-            }),
+            external: core::mem::ManuallyDrop::new(Self::new(data)),
         }
     }
 
     #[inline]
     pub(crate) const fn as_slice(&self) -> &[u8] {
         // SAFETY: `data` is a valid pointer to `ExtBytesRef`.
-        unsafe { (*self.data).as_slice() }
+        unsafe { (*self.data()).as_slice() }
     }
 
     #[inline]
     pub(crate) const fn len(&self) -> usize {
         // SAFETY: `data` is a valid pointer to `ExtBytesRef`.
-        unsafe { (*self.data).len() }
+        unsafe { (*self.data()).len() }
     }
 
     pub(crate) fn make_sliced_range<
@@ -236,18 +272,18 @@ impl ExtBytes {
             self.magic[0], KIND_EXT_BYTES,
             "invalid magic number in ExtBytes"
         );
-        debug_assert!(!self.data.is_null(), "null pointer in ExtBytes");
+        debug_assert!(!self.is_null(), "null pointer in ExtBytes");
 
         // SAFETY: `data` is a valid pointer to `ExtBytesRef`.
-        let dd = unsafe { &mut *self.data.cast_mut() };
+        let dd = unsafe { &mut *self.data().cast_mut() };
         let len = dd.len();
         let start = match range.start_bound() {
             core::ops::Bound::Included(&st) => st,
-            core::ops::Bound::Excluded(&st) => st + 1,
+            core::ops::Bound::Excluded(&st) => crate::bound_excluded_start(st),
             core::ops::Bound::Unbounded => 0,
         };
         let end = match range.end_bound() {
-            core::ops::Bound::Included(&end) => end + 1,
+            core::ops::Bound::Included(&end) => crate::bound_included_end(end),
             core::ops::Bound::Excluded(&end) => end,
             core::ops::Bound::Unbounded => len,
         };
@@ -270,17 +306,17 @@ impl ExtBytes {
             self.magic[0], KIND_EXT_BYTES,
             "invalid magic number in ExtBytes"
         );
-        debug_assert!(!self.data.is_null(), "null pointer in ExtBytes");
+        debug_assert!(!self.is_null(), "null pointer in ExtBytes");
         // SAFETY: `data` is a valid pointer to `ExtBytesRef`.
-        let dd = unsafe { &*self.data };
+        let dd = unsafe { self.data_ref() };
         let len = dd.len();
         let start = match range.start_bound() {
             core::ops::Bound::Included(&start) => start,
-            core::ops::Bound::Excluded(&start) => start + 1,
+            core::ops::Bound::Excluded(&start) => crate::bound_excluded_start(start),
             core::ops::Bound::Unbounded => 0,
         };
         let end = match range.end_bound() {
-            core::ops::Bound::Included(&end) => end + 1,
+            core::ops::Bound::Included(&end) => crate::bound_included_end(end),
             core::ops::Bound::Excluded(&end) => end,
             core::ops::Bound::Unbounded => len,
         };
@@ -295,9 +331,9 @@ impl ExtBytes {
                 core::slice::from_raw_parts(ptr, new_len)
             });
         }
-        let ret = self.clone();
+        let mut ret = self.clone();
         // SAFETY: `ret.data` is a valid pointer to `ExtBytesRef`.
-        let bref = unsafe { &mut *ret.data.cast_mut() };
+        let bref = unsafe { &mut *ret.data_mut() };
         // SAFETY: `bref.ptr` is a valid pointer to `u8`.
         bref.ptr = unsafe { bref.ptr.add(start) };
         bref.len = new_len;
@@ -314,9 +350,9 @@ impl ExtBytes {
             self.magic[0], KIND_EXT_BYTES,
             "invalid magic number in ExtBytes"
         );
-        debug_assert!(!self.data.is_null(), "null pointer in ExtBytes");
+        debug_assert!(!self.is_null(), "null pointer in ExtBytes");
         // SAFETY: `data` is a valid pointer to `ExtBytesRef`.
-        let dd = unsafe { &*self.data };
+        let dd = unsafe { self.data_ref() };
         if dd.data.is_null() {
             return None;
         }
@@ -353,16 +389,16 @@ impl ExtBytes {
             self.magic[0], KIND_EXT_BYTES,
             "invalid magic number in ExtBytes"
         );
-        debug_assert!(!self.data.is_null(), "null pointer in ExtBytes");
+        debug_assert!(!self.is_null(), "null pointer in ExtBytes");
         // SAFETY: `data` is a valid pointer to `ExtBytesRef`.
-        let dd = unsafe { &*self.data };
+        let dd = unsafe { self.data_ref() };
         if dd.data.is_null() {
             return Err(self);
         }
         // SAFETY: `ExtBytesRef.data` is a valid pointer to `ExtBytesWrapper`.
         let ee = unsafe { &*dd.data };
         if ee.kind != core::any::TypeId::of::<T>()
-            || ee.ref_count.load(core::sync::atomic::Ordering::Relaxed) != 1
+            || ee.ref_count.get() != 1
         {
             return Err(self);
         }
@@ -392,17 +428,17 @@ impl Drop for ExtBytes {
             self.magic[0], KIND_EXT_BYTES,
             "invalid magic number in ExtBytes"
         );
-        debug_assert!(!self.data.is_null(), "null pointer in ExtBytes");
+        debug_assert!(!self.is_null(), "null pointer in ExtBytes");
 
         // SAFETY: `data` is a valid pointer to a boxed `ExtBytesRef`.
-        let ext_ref = unsafe { &mut *self.data.cast_mut() };
+        let ext_ref = unsafe { &mut *self.data_mut() };
         debug_assert!(!ext_ref.data.is_null(), "null pointer in ExtBytes");
         // SAFETY: `ext_ref.data` is a valid pointer to a `ExtBytesWrapper`.
         let header = unsafe { &*ext_ref.data };
         let ref_count = header
             .ref_count
-            .fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
-        if ref_count == 1 {
+            .decrement();
+        if ref_count {
             if let Some(drop) = header.drop {
                 let mut offset = core::mem::size_of::<ExtBytesWrapper>();
                 let align_mod = offset % header.align as usize;
@@ -422,38 +458,45 @@ impl Drop for ExtBytes {
         }
         // SAFETY: `ext_ref` is a valid pointer to a boxed `ExtBytesRef`.
         core::mem::drop(unsafe { alloc::boxed::Box::from_raw(ext_ref) });
-        self.data = core::ptr::null();
+        self.clear_data();
     }
 }
 
 impl Clone for ExtBytes {
+    #[track_caller]
     fn clone(&self) -> Self {
         debug_assert_eq!(
             self.magic[0], KIND_EXT_BYTES,
             "invalid magic number in ExtBytes"
         );
-        debug_assert!(!self.data.is_null(), "null pointer in ExtBytes");
+        debug_assert!(!self.is_null(), "null pointer in ExtBytes");
 
         // SAFETY: `data` is a valid pointer to a boxed `ExtBytesRef`.
-        let ext_ref = unsafe { &*self.data };
+        let ext_ref = unsafe { self.data_ref() };
         debug_assert!(!ext_ref.data.is_null(), "null pointer in ExtBytes");
 
         // SAFETY: `ext_ref.data` is a valid pointer to a `ExtBytesWrapper`.
         let header = unsafe { &*(ext_ref.data) };
-        header
+        if !header
             .ref_count
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            .increment() {
+            panic!("ExtBytes::clone: reference count overflow");
+        }
 
+        // allocate `3*size_of(usize)` for the ExtBytesRef fields (data, ptr, len)
         let ret = alloc::boxed::Box::new(ExtBytesRef {
             data: ext_ref.data,
             ptr: ext_ref.ptr,
             len: ext_ref.len,
         });
 
-        Self {
-            magic: Self::MAGIC,
-            data: alloc::boxed::Box::into_raw(ret),
-        }
+        Self::new(alloc::boxed::Box::into_raw(ret))
+    }
+}
+
+impl AsRef<[u8]> for ExtBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.as_slice()
     }
 }
 

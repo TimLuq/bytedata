@@ -276,7 +276,7 @@ impl<'a> ByteData<'a> {
     }
 
     /// Creates a `ByteData` from a single byte.
-    #[inline]
+    #[inline(always)]
     #[must_use]
     pub const fn from_byte(b0: u8) -> Self {
         Self {
@@ -292,7 +292,7 @@ impl<'a> ByteData<'a> {
     /// # Panics
     ///
     /// Panics if the array is larger than 14.
-    #[inline]
+    #[inline(always)]
     #[must_use]
     pub const fn from_chunk<const L: usize>(dat: &[u8; L]) -> Self {
         if L == 0 {
@@ -798,15 +798,29 @@ impl<'a> ByteData<'a> {
             }
             Kind::Shared => {
                 // SAFETY: Shared state has been checked.
-                unsafe { (*self.shared).make_sliced_range(range) };
+                let shared = unsafe { &mut (*self.shared) };
+                shared.make_sliced_range(range);
+                if shared.len() <= crate::byte_chunk::ByteChunk::LEN {
+                    let res = ByteData::from_chunk_slice(shared.as_slice());
+                    // SAFETY: the Shared state is owned, so it can be safely dropped.
+                    unsafe { core::mem::ManuallyDrop::drop(&mut self.shared) };
+                    core::mem::forget(self);
+                    return res;
+                }
                 // SAFETY: the Shared state is owned, so it can be transformed to any lifetime.
                 unsafe { core::mem::transmute::<ByteData<'a>, ByteData<'s>>(self) }
             }
             Kind::External => {
                 // SAFETY: External state has been checked.
-                unsafe {
-                    (*self.external).make_sliced_range(range);
-                };
+                let external = unsafe { &mut *self.external };
+                external.make_sliced_range(range);
+                if external.len() <= crate::byte_chunk::ByteChunk::LEN {
+                    let res = ByteData::from_chunk_slice(external.as_slice());
+                    // SAFETY: the External state is owned, so it can be safely dropped.
+                    unsafe { core::mem::ManuallyDrop::drop(&mut self.external) };
+                    core::mem::forget(self);
+                    return res;
+                }
                 // SAFETY: the External state is owned, so it can be transformed to any lifetime.
                 unsafe { core::mem::transmute::<ByteData<'a>, ByteData<'s>>(self) }
             }
@@ -874,6 +888,7 @@ impl<'a> ByteData<'a> {
     }
 
     /// Split the `ByteData` at the first occurrence of the given byte sequence.
+    /// The second item will start with the needle.
     ///
     /// # Errors
     ///
@@ -887,49 +902,34 @@ impl<'a> ByteData<'a> {
         Ok(self.split_at(aa))
     }
 
-    /// Split the `ByteData` at the first occurrence of the given byte sequence.
+    /// Split the `ByteData` on every occurrence of the given byte sequence.
+    ///
+    /// An empty `ByteData` yields no items.
+    /// An empty needle yields the whole `ByteData` as a single item.
+    #[must_use]
     #[inline]
-    pub fn split_on<'b>(self, needle: &'b [u8]) -> impl Iterator<Item = ByteData<'a>> + Send + 'b
-    where
-        'a: 'b,
-    {
-        struct It<'a, 'b>(ByteData<'a>, &'b [u8], bool);
-        impl<'a> Iterator for It<'a, '_> {
-            type Item = ByteData<'a>;
+    pub const fn split_on<'b>(self, needle: ByteData<'b>, mode: crate::NeedleSplitMode) -> SplitOnBytes<'a, 'b> {
+        self.splitn_on(needle, mode, 0)
+    }
 
-            fn next(&mut self) -> Option<Self::Item> {
-                if self.0.is_empty() {
-                    return None;
-                }
-                let aa = if let Some((aa, _)) =
-                    crate::const_split_once_bytes(self.0.as_slice(), self.1)
-                {
-                    aa.len()
-                } else {
-                    return Some(core::mem::replace(&mut self.0, const { ByteData::empty() }));
-                };
-                if aa == 0 && self.2 {
-                    self.2 = false;
-                    return const { Some(ByteData::empty()) };
-                }
-                self.2 = false;
-                let aa = self.0.take_bytes(aa);
-                Some(aa)
-            }
-
-            fn size_hint(&self) -> (usize, Option<usize>) {
-                if self.0.is_empty() {
-                    (0, Some(0))
-                } else if self.0.len() < self.1.len() {
-                    (1, Some(1))
-                } else if self.0.len() < self.1.len() * 2 {
-                    (1, Some(2))
-                } else {
-                    (1, None)
-                }
-            }
+    /// Split the `ByteData` on every occurrence of the given byte sequence.
+    ///
+    /// An empty `ByteData` yields no items.
+    /// An empty needle yields the whole `ByteData` as a single item.
+    /// 
+    /// A `limit` of `0` means no limit.
+    #[must_use]
+    #[inline]
+    pub const fn splitn_on<'b>(self, needle: ByteData<'b>, mode: crate::NeedleSplitMode, limit: usize) -> SplitOnBytes<'a, 'b> {
+        let done = self.is_empty();
+        SplitOnBytes {
+            rest: self,
+            needle,
+            max: limit,
+            mode,
+            done,
+            first: true
         }
-        It(self, needle, true)
     }
 }
 
@@ -945,6 +945,72 @@ impl ByteData<'static> {
         self
     }
 }
+
+/// Iterator returned by `ByteData::split_on`.
+#[derive(Debug, Clone)]
+pub struct SplitOnBytes<'a, 'b> {
+    rest: ByteData<'a>,
+    needle: ByteData<'b>,
+    max: usize,
+    mode: crate::NeedleSplitMode,
+    done: bool,
+    first: bool,
+}
+impl<'a> Iterator for SplitOnBytes<'a, '_> {
+    type Item = ByteData<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        fn inner<'a>(slf: &mut SplitOnBytes<'a, '_>) -> ByteData<'a> {
+            let needle = slf.needle.as_slice();
+            let found = {
+                let mut slic = slf.rest.as_slice();
+                if !slf.first && matches!(slf.mode, crate::NeedleSplitMode::KeepStart) {
+                    // SAFETY: As this is not the first iteration, we can safely skip past the length of the needle.
+                    slic = unsafe { slic.get_unchecked(needle.len()..) };
+                }
+                crate::const_find_bytes(slic, needle)
+            };
+            let Some(mut pos) = found else {
+                slf.done = true;
+                return core::mem::replace(&mut slf.rest, const { ByteData::empty() });
+            };
+            if slf.first {
+                slf.first = false;
+            }
+            if matches!(slf.mode, crate::NeedleSplitMode::KeepEnd) {
+                pos += needle.len();
+            }
+            let item = slf.rest.take_bytes(pos);
+            if matches!(slf.mode, crate::NeedleSplitMode::Remove) {
+                slf.rest.make_sliced(needle.len()..);
+            }
+            item
+        }
+
+        if self.done {
+            return None;
+        }
+        if self.needle.is_empty() || self.rest.is_empty() || self.max == 1 {
+            self.done = true;
+            return Some(core::mem::replace(&mut self.rest, const { ByteData::empty() }));
+        }
+        Some(inner(self))
+    }
+
+    #[allow(clippy::integer_division)]
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        if self.done {
+            (0, Some(0))
+        } else if self.needle.is_empty() || self.rest.len() < self.needle.len() {
+            (1, Some(1))
+        } else {
+            (1, Some(self.rest.len() / self.needle.len() + 1))
+        }
+    }
+}
+impl core::iter::FusedIterator for SplitOnBytes<'_, '_> {}
 
 impl AsRef<[u8]> for ByteData<'_> {
     #[inline]
@@ -996,7 +1062,7 @@ impl From<Vec<u8>> for ByteData<'_> {
         let len = dat.len();
         if len <= crate::byte_chunk::ByteChunk::LEN {
             Self::from_chunk_slice(&dat)
-        } else if len < 32 {
+        } else if len < 32 || (dat.capacity() >> 2) > len {
             Self::from_shared(dat.into())
         } else {
             Self::from_external(dat)
@@ -1086,7 +1152,7 @@ impl<'a> From<ByteData<'a>> for alloc::borrow::Cow<'a, [u8]> {
 impl From<alloc::string::String> for ByteData<'_> {
     #[inline]
     fn from(dat: alloc::string::String) -> Self {
-        Self::from_shared(dat.into())
+        Self::from(dat.into_bytes())
     }
 }
 
@@ -1271,15 +1337,7 @@ impl Default for ByteData<'_> {
 impl FromIterator<u8> for ByteData<'_> {
     #[inline]
     fn from_iter<T: IntoIterator<Item = u8>>(iter: T) -> Self {
-        let iter = iter.into_iter();
-        let siz = match iter.size_hint() {
-            (min, Some(siz)) => min + (siz.saturating_sub(min) >> 2_u8),
-            (siz, None) => siz,
-        };
-        let mut dat = crate::shared_bytes_builder::SharedBytesBuilder::with_capacity(siz);
-        for aa in iter {
-            dat.extend_from_slice(&[aa]);
-        }
+        let dat = crate::shared_bytes_builder::SharedBytesBuilder::from_iter(iter);
         Self::from(dat)
     }
 }

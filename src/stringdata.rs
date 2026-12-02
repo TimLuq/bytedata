@@ -50,12 +50,23 @@ impl<'a> StringData<'a> {
 
     #[cfg(feature = "alloc")]
     /// Creates a `StringData` from a slice of borrowed `str`s.
+    #[track_caller]
     #[inline]
     #[must_use]
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn from_concat(dat: &[&'a str]) -> Self {
         fn from_concat_inner<'a>(dat: &[&'a str]) -> StringData<'a> {
-            let len = dat.iter().map(|x| x.len()).sum();
+            let mut len = 0_u64;
+            for xv in dat.iter() {
+                len = len.saturating_add(xv.len() as u64);
+            }
+            let mut buf = crate::SharedStrBuilder::new();
+            assert!(
+                (buf.max_available() as u64) >= len && len < (usize::MAX as u64),
+                "Not enough capacity in SharedStrBuilder"
+            );
+            #[allow(clippy::cast_possible_truncation)]
+            let len = len as usize;
             if len <= crate::ByteChunk::LEN {
                 let mut buf = [0_u8; crate::ByteChunk::LEN];
                 let mut at = 0;
@@ -68,7 +79,7 @@ impl<'a> StringData<'a> {
                 // SAFETY: `ByteData` is guaranteed to be valid UTF-8, if the input is valid UTF-8.
                 return unsafe { StringData::from_bytedata_unchecked(data) };
             }
-            let mut buf = crate::SharedStrBuilder::with_capacity(len);
+            buf.reserve(len);
             for x in dat {
                 buf.push_str(x);
             }
@@ -284,11 +295,11 @@ impl<'a> StringData<'a> {
         let by = self.data.as_slice();
         let start = match range.start_bound() {
             Bound::Included(start) => *start,
-            Bound::Excluded(start) => *start + 1,
+            Bound::Excluded(start) => crate::bound_excluded_start(*start),
             Bound::Unbounded => 0,
         };
         let end = match range.end_bound() {
-            Bound::Included(end) => end + 1,
+            Bound::Included(end) => crate::bound_included_end(*end),
             Bound::Excluded(end) => *end,
             Bound::Unbounded => self.len(),
         };
@@ -367,8 +378,8 @@ impl<'a> StringData<'a> {
         let Some(position) = self.as_str().find('\n') else {
             return core::mem::replace(self, const { Self::empty() });
         };
-        let av = self.sliced(0..position);
-        self.make_sliced(position..);
+        let av = self.sliced(0..=position);
+        self.make_sliced((position + 1)..);
         av
     }
 
@@ -395,16 +406,22 @@ impl<'a> StringData<'a> {
         Ok(self.split_at(aa))
     }
 
-    /// Split the `StringData` at the first occurrence of the given str sequence.
+    /// Split the `StringData` on the given str sequence.
+    #[must_use]
     #[inline]
-    pub fn split_on<'b>(self, needle: &'b str) -> impl Iterator<Item = Self> + Send + 'b
-    where
-        'a: 'b,
-    {
-        self.data
-            .split_on(needle.as_bytes())
-            // SAFETY: `ByteData` is guaranteed to be valid UTF-8, unless the user has used `unsafe` methods.
-            .map(|x| unsafe { Self::from_bytedata_unchecked(x) })
+    pub const fn split_on<'b>(self, needle: StringData<'b>, mode: crate::NeedleSplitMode) -> SplitOnString<'a, 'b> {
+        let inner = self.into_bytedata()
+            .split_on(needle.into_bytedata(), mode);
+        SplitOnString { inner }
+    }
+
+    /// Split the `StringData` on the given str sequence.
+    #[must_use]
+    #[inline]
+    pub const fn splitn_on<'b>(self, needle: StringData<'b>, mode: crate::NeedleSplitMode, max: usize) -> SplitOnString<'a, 'b> {
+        let inner = self.into_bytedata()
+            .splitn_on(needle.into_bytedata(), mode, max);
+        SplitOnString { inner }
     }
 
     #[cfg(feature = "alloc")]
@@ -453,6 +470,22 @@ impl StringData<'static> {
         }
     }
 }
+
+/// Iterator returned by `StringData::split_on`.
+#[derive(Debug, Clone)]
+pub struct SplitOnString<'a, 'b> {
+    inner: crate::bytedata::SplitOnBytes<'a, 'b>,
+}
+impl<'a> Iterator for SplitOnString<'a, '_> {
+    type Item = StringData<'a>;
+
+    #[allow(clippy::missing_inline_in_public_items)]
+    fn next(&mut self) -> Option<Self::Item> {
+        // SAFETY: the `ByteData` is guaranteed to be valid UTF-8, unless the user has used `unsafe` methods.
+        self.inner.next().map(|x| unsafe { StringData::from_bytedata_unchecked(x) })
+    }
+}
+impl core::iter::FusedIterator for SplitOnString<'_, '_> {}
 
 impl AsRef<[u8]> for StringData<'_> {
     #[inline]

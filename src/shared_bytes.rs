@@ -1,6 +1,6 @@
 use core::ops::{Bound, Deref, Index, RangeBounds};
 
-type RefCounter = core::sync::atomic::AtomicU32;
+type RefCounter = crate::refcount::RefCount;
 
 use alloc::vec::Vec;
 
@@ -111,11 +111,11 @@ impl SharedBytes {
     #[inline]
     #[must_use]
     #[allow(clippy::cast_possible_truncation)]
-    pub fn from_slice_aligned(dat: &[u8], align: usize) -> Self {
+    pub fn from_slice_aligned(dat: &[u8], alignment: usize) -> Self {
         fn from_slice_aligned_inner(dat: &[u8], align: usize) -> SharedBytes {
             let align = core::mem::align_of::<SharedBytesMeta>().max(align);
             let off = SharedBytesMeta::compute_start_offset(align) as usize;
-            let max_size: usize = 0xFFFF_FFFF - off;
+            let max_size: usize = super::shared_bytes_builder::MAX_CAP - off;
             assert!(
                 dat.len() <= max_size,
                 "SharedBytes::from_slice: slice too large"
@@ -156,6 +156,15 @@ impl SharedBytes {
                 dat_addr,
             }
         }
+        let align = alignment.next_power_of_two();
+        assert!(
+            align == alignment,
+            "SharedBytesBuilder::with_alignment: alignment must be a power of two"
+        );
+        assert!(
+            align <= 512,
+            "SharedBytesBuilder::with_alignment: alignment must be less than or equal to 512"
+        );
         if dat.is_empty() {
             return Self::EMPTY;
         }
@@ -195,7 +204,7 @@ impl SharedBytes {
         let meta = dat.cast::<SharedBytesMeta>();
         // SAFETY: `meta` is a valid pointer.
         let meta = unsafe { &*meta };
-        meta.refcnt.load(core::sync::atomic::Ordering::Relaxed) == 1
+        meta.refcnt.get() == 1
     }
 
     /// Returns the bytes as a slice.
@@ -248,6 +257,7 @@ impl SharedBytes {
     ///
     /// Panics if `offset` or `offset + len` are out of bounds.
     #[must_use]
+    #[track_caller]
     #[allow(clippy::missing_inline_in_public_items)]
     pub fn sliced(&self, offset: usize, len: usize) -> Self {
         assert!(
@@ -255,7 +265,7 @@ impl SharedBytes {
             "SharedBytes::sliced: offset out of bounds"
         );
         assert!(
-            offset + len <= self.len as usize,
+            len <= (self.len as usize) - offset,
             "SharedBytes::sliced: offset + len out of bounds"
         );
         if len == 0 {
@@ -268,9 +278,11 @@ impl SharedBytes {
         #[allow(clippy::cast_ptr_alignment)]
         let meta = self.dat().cast::<SharedBytesMeta>();
         // SAFETY: `meta` is a valid pointer.
-        unsafe { &*meta }
+        if !unsafe { &*meta }
             .refcnt
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            .increment() {
+            panic!("SharedBytes::sliced: reference count overflow");
+        }
         Self {
             len,
             off,
@@ -284,19 +296,29 @@ impl SharedBytes {
     ///
     /// Panics if `range` are out of bounds.
     #[inline]
+    #[track_caller]
     #[must_use]
     pub fn sliced_range<R: RangeBounds<usize>>(&self, range: R) -> Self {
+        #[track_caller]
+        #[inline(never)]
+        #[cold]
+        #[allow(clippy::panic)]
+        fn overflow() -> ! {
+            panic!("SharedBytes::sliced_range: end < start");
+        }
         let start = match range.start_bound() {
             Bound::Included(start) => *start,
-            Bound::Excluded(start) => *start + 1,
+            Bound::Excluded(start) => crate::bound_excluded_start(*start),
             Bound::Unbounded => 0,
         };
         let end = match range.end_bound() {
-            Bound::Included(end) => end + 1,
+            Bound::Included(end) => crate::bound_included_end(*end),
             Bound::Excluded(end) => *end,
             Bound::Unbounded => self.len as usize,
         };
-        assert!(end >= start, "SharedBytes::sliced_range: end < start");
+        if end < start {
+            overflow();
+        }
         self.sliced(start, end - start)
     }
 
@@ -314,7 +336,7 @@ impl SharedBytes {
             "SharedBytes::into_sliced: offset out of bounds"
         );
         assert!(
-            offset + len <= self.len as usize,
+            len <= (self.len as usize - offset),
             "SharedBytes::into_sliced: offset + len out of bounds"
         );
         self.len = len as u32;
@@ -328,6 +350,7 @@ impl SharedBytes {
     ///
     /// Panics if `range` are out of bounds.
     #[inline]
+    #[track_caller]
     #[allow(clippy::cast_possible_truncation)]
     pub fn make_sliced(&mut self, offset: usize, len: usize) -> &mut Self {
         assert!(
@@ -335,7 +358,7 @@ impl SharedBytes {
             "SharedBytes::make_sliced: offset out of bounds"
         );
         assert!(
-            offset + len <= self.len as usize,
+            len <= (self.len as usize - offset),
             "SharedBytes::make_sliced: offset + len out of bounds"
         );
         self.len = len as u32;
@@ -350,19 +373,30 @@ impl SharedBytes {
     /// Panics if `range` are out of bounds.
     #[inline]
     #[must_use]
+    #[track_caller]
     #[allow(clippy::cast_possible_truncation)]
     pub fn into_sliced_range<R: RangeBounds<usize>>(self, range: R) -> Self {
+        #[track_caller]
+        #[inline(never)]
+        #[cold]
+        #[allow(clippy::panic)]
+        fn overflow() -> ! {
+            panic!("SharedBytes::into_sliced_range: end < start");
+        }
         let start = match range.start_bound() {
             Bound::Included(start) => *start,
-            Bound::Excluded(start) => *start + 1,
+            Bound::Excluded(start) => crate::bound_excluded_start(*start),
             Bound::Unbounded => 0,
         };
         let end = match range.end_bound() {
-            Bound::Included(end) => end + 1,
+            Bound::Included(end) => crate::bound_included_end(*end),
             Bound::Excluded(end) => *end,
             Bound::Unbounded => self.len as usize,
         };
-        self.into_sliced(start, end - start)
+        let Some(len) = end.checked_sub(start) else {
+            overflow();
+        };
+        self.into_sliced(start, len)
     }
 
     /// Restrict the region of bytes this `SharedBytes` represents.
@@ -371,19 +405,30 @@ impl SharedBytes {
     ///
     /// Panics if `range` are out of bounds.
     #[inline]
+    #[track_caller]
     #[allow(clippy::cast_possible_truncation)]
     pub fn make_sliced_range<R: RangeBounds<usize>>(&mut self, range: R) -> &mut Self {
+        #[track_caller]
+        #[inline(never)]
+        #[cold]
+        #[allow(clippy::panic)]
+        fn overflow() -> ! {
+            panic!("SharedBytes::make_sliced_range: end < start");
+        }
         let start = match range.start_bound() {
             Bound::Included(start) => *start,
-            Bound::Excluded(start) => *start + 1,
+            Bound::Excluded(start) => crate::bound_excluded_start(*start),
             Bound::Unbounded => 0,
         };
         let end = match range.end_bound() {
-            Bound::Included(end) => end + 1,
+            Bound::Included(end) => crate::bound_included_end(*end),
             Bound::Excluded(end) => *end,
             Bound::Unbounded => self.len as usize,
         };
-        self.make_sliced(start, end - start)
+        let Some(len) = end.checked_sub(start) else {
+            overflow();
+        };
+        self.make_sliced(start, len)
     }
 
     #[cfg(test)]
@@ -398,12 +443,13 @@ impl SharedBytes {
         // SAFETY: `meta` is a valid pointer.
         unsafe { &*meta }
             .refcnt
-            .load(core::sync::atomic::Ordering::Relaxed)
+            .get()
     }
 }
 
 impl Clone for SharedBytes {
     #[inline]
+    #[track_caller]
     fn clone(&self) -> Self {
         if self.len == 0 {
             return Self::EMPTY;
@@ -413,11 +459,13 @@ impl Clone for SharedBytes {
             return Self::EMPTY;
         }
         #[allow(clippy::cast_ptr_alignment)]
-        let dat = dat.cast::<SharedBytesMeta>().cast_mut();
+        let dat = dat.cast::<SharedBytesMeta>();
         // SAFETY: `dat` is a valid pointer.
-        unsafe { &mut *dat }
+        if !unsafe { &*dat }
             .refcnt
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            .increment() {
+            panic!("SharedBytes::clone: reference count overflow");
+        }
         Self {
             len: self.len,
             off: self.off,
@@ -435,7 +483,7 @@ impl Drop for SharedBytes {
             // SAFETY: `dat` should point to a `SharedBytesMeta`.
             let meta = unsafe { &*dat.cast::<SharedBytesMeta>() };
             let refcnt = &meta.refcnt;
-            if refcnt.fetch_sub(1, core::sync::atomic::Ordering::Relaxed) == 1 {
+            if refcnt.decrement() {
                 #[allow(clippy::unwrap_used)]
                 let layout =
                     core::alloc::Layout::from_size_align(meta.len as usize, meta.align()).unwrap();
@@ -541,7 +589,7 @@ impl From<SharedBytes> for SharedBytesBuilder {
         #[allow(clippy::cast_ptr_alignment)]
         let meta = unsafe { &*dat_dat.cast::<SharedBytesMeta>() };
         let align = meta.align();
-        if meta.refcnt.load(core::sync::atomic::Ordering::Relaxed) == 1 {
+        if meta.refcnt.get() == 1 {
             let len = meta.len;
             let dat_len = dat.len;
             let dataptr = dat_dat.cast_mut();
@@ -567,7 +615,7 @@ impl From<SharedBytes> for SharedBytesBuilder {
                 dat: dataptr,
             }
         } else {
-            let mut ret = Self::with_alignment(align);
+            let mut ret = Self::with_aligned_capacity(align, dat.len());
             ret.extend_from_slice(dat.as_slice());
             ret
         }

@@ -91,24 +91,10 @@ impl<'b> nom::Compare<&'b str> for crate::StringData<'_> {
     }
 }
 
-impl<'b> nom::FindSubstring<crate::ByteData<'b>> for crate::StringData<'_> {
-    #[inline]
-    fn find_substring(&self, substr: crate::ByteData<'b>) -> Option<usize> {
-        nom::FindSubstring::find_substring(&self.as_bytes(), substr.as_slice())
-    }
-}
-
 impl<'b> nom::FindSubstring<crate::StringData<'b>> for crate::StringData<'_> {
     #[inline]
     fn find_substring(&self, substr: crate::StringData<'b>) -> Option<usize> {
         nom::FindSubstring::find_substring(&self.as_str(), substr.as_str())
-    }
-}
-
-impl<'b: 'c, 'c> nom::FindSubstring<&'c crate::ByteData<'b>> for crate::StringData<'_> {
-    #[inline]
-    fn find_substring(&self, substr: &'c crate::ByteData<'b>) -> Option<usize> {
-        nom::FindSubstring::find_substring(&self.as_bytes(), substr.as_slice())
     }
 }
 
@@ -174,14 +160,14 @@ impl nom::HexDisplay for crate::StringData<'_> {
     }
 }
 
-impl nom::InputIter for crate::StringData<'_> {
+impl<'a> nom::InputIter for crate::StringData<'a> {
     type Item = char;
-    type Iter = core::iter::Enumerate<Self>;
+    type Iter = crate::OwnedRefMapping<'a, Self, core::str::CharIndices<'a>>;
     type IterElem = Self;
 
     #[inline]
     fn iter_indices(&self) -> Self::Iter {
-        Iterator::enumerate(self.clone())
+        crate::OwnedRefMapping::new(self.clone(), |sval| sval.char_indices())
     }
 
     #[inline]

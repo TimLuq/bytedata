@@ -18,19 +18,21 @@ impl<'a> Arbitrary<'a> for SharedBytesBuilder {
         let mut maxlen = u.arbitrary_len::<u8>()?;
         while !u.is_empty() {
             buffer.reserve(4);
-            let res = buffer.apply_unfilled(|buf| {
-                // SAFETY: The bytes may be uninitialized, but we are about to fill them.
-                let buf = unsafe { &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]) };
-                let len = maxlen.min(buf.len());
-                if len == 0 {
-                    return (Ok(false), 0);
-                }
-                maxlen -= len;
-                match u.fill_buffer(&mut buf[..len]) {
-                    Ok(()) => (Ok(true), len),
-                    Err(e) => (Err(e), 0),
-                }
-            })?;
+            let res = unsafe {
+                buffer.apply_unfilled_uninit(|buf| {
+                    // SAFETY: The bytes may be uninitialized, but we are about to fill them.
+                    let buf = unsafe { &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]) };
+                    let len = maxlen.min(buf.len());
+                    if len == 0 {
+                        return (Ok(false), 0);
+                    }
+                    maxlen -= len;
+                    match u.fill_buffer(&mut buf[..len]) {
+                        Ok(()) => (Ok(true), len),
+                        Err(e) => (Err(e), 0),
+                    }
+                })?
+            };
             if !res {
                 break;
             }
@@ -50,19 +52,22 @@ impl<'a> Arbitrary<'a> for SharedBytesBuilder {
         let mut maxlen = u.len();
         while !u.is_empty() {
             buffer.reserve(4);
-            let res = buffer.apply_unfilled(|buf| {
-                // SAFETY: The bytes may be uninitialized, but we are about to fill them.
-                let buf = unsafe { &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]) };
-                let len = maxlen.min(buf.len());
-                if len == 0 {
-                    return (Ok(false), 0);
-                }
-                maxlen -= len;
-                match u.fill_buffer(&mut buf[..len]) {
-                    Ok(()) => (Ok(true), len),
-                    Err(e) => (Err(e), 0),
-                }
-            })?;
+            // SAFETY: `apply_unfilled_uninit` requires the caller to ensure the buffer is properly allocated and uninitialized.
+            let res = unsafe {
+                buffer.apply_unfilled_uninit(|buf| {
+                    // SAFETY: The bytes may be uninitialized, but we are about to fill them.
+                    let buf = unsafe { &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]) };
+                    let len = maxlen.min(buf.len());
+                    if len == 0 {
+                        return (Ok(false), 0);
+                    }
+                    maxlen -= len;
+                    match u.fill_buffer(&mut buf[..len]) {
+                        Ok(()) => (Ok(true), len),
+                        Err(e) => (Err(e), 0),
+                    }
+                })?
+            };
             if !res {
                 break;
             }

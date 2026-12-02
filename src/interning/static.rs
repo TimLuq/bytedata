@@ -121,7 +121,7 @@ impl core::fmt::Debug for StaticInterning {
     }
 }
 
-impl super::ByteInterning<'static> for StaticInterning {
+unsafe impl super::ByteInterning<'static> for StaticInterning {
     #[inline]
     fn intern<'b>(&self, value: ByteData<'b>) -> Result<ByteData<'static>, ByteData<'b>> {
         let len = value.len();

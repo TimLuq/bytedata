@@ -9,6 +9,7 @@ use crate::queue::ChunkIter;
 /// A queue of byte chunks.
 #[cfg_attr(docsrs, doc(cfg(feature = "queue")))]
 #[derive(Clone)]
+#[repr(C)]
 #[allow(private_interfaces)]
 pub struct ByteQueue<'a> {
     pub(crate) queue: LinkedRoot<'a>,
@@ -93,14 +94,14 @@ impl<'a> ByteQueue<'a> {
         Some(aa)
     }
 
-    /// Get the first chunk in the queue.
+    /// Get the first non-empty chunk in the queue.
     #[inline]
     #[must_use]
     pub fn front(&self) -> Option<&ByteData<'a>> {
         self.queue.front()
     }
 
-    /// Get the last chunk in the queue.
+    /// Get the last non-empty chunk in the queue.
     #[inline]
     #[must_use]
     pub fn back(&self) -> Option<&ByteData<'a>> {
@@ -114,24 +115,24 @@ impl<'a> ByteQueue<'a> {
         self.remain == 0
     }
 
-    /// The amount of bytes in the queue.
+    /// The total amount of bytes in the queue.
     #[inline]
     #[must_use]
     pub const fn len(&self) -> usize {
         self.remain
     }
 
-    /// The amount of chunks in the queue.
+    /// The amount of non-empty chunks in the queue.
     #[inline]
     #[must_use]
     pub const fn chunk_len(&self) -> usize {
         self.queue.len()
     }
 
-    /// Iterates over each chunk in the queue.
+    /// Iterates over each non-empty chunk in the queue.
     #[inline]
     #[must_use]
-    pub fn chunks(&self) -> super::LinkedIter<'a, '_> {
+    pub const fn chunks(&self) -> super::LinkedIter<'a, '_> {
         self.queue.iter()
     }
 
@@ -180,7 +181,7 @@ impl<'a> ByteQueue<'a> {
         };
         let start = match range.start_bound() {
             core::ops::Bound::Included(vv) => *vv,
-            core::ops::Bound::Excluded(vv) => *vv + 1,
+            core::ops::Bound::Excluded(vv) => crate::bound_excluded_start(*vv),
             core::ops::Bound::Unbounded => 0,
         };
         assert!(
@@ -270,8 +271,16 @@ impl<'a> ByteQueue<'a> {
 
     /// Check if the queue contains a certain byte sequence and return its starting position.
     #[inline]
-    pub fn find_byte<F: FnMut(u8) -> bool>(&self, predicate: F) -> Option<usize> {
-        self.bytes().position(predicate)
+    pub fn find_byte<F: FnMut(u8) -> bool>(&self, mut predicate: F) -> Option<usize> {
+        let mut offset = 0;
+        for chunk in self.chunks() {
+            let chunk = chunk.as_slice();
+            if let Some(pos) = chunk.iter().position(|&by| predicate(by)) {
+                return Some(offset + pos);
+            }
+            offset += chunk.len();
+        }
+        None
     }
 
     /// Check if the queue contains a certain byte sequence and return its starting position.
@@ -281,130 +290,57 @@ impl<'a> ByteQueue<'a> {
         self.find_slice_after(data, 0)
     }
 
-    /// Check if the queue contains a certain byte sequence and return its starting position.
+    /// Check if the queue contains a certain byte sequence at or after the byte position `start` and return its starting position.
+    ///
+    /// An empty `data` matches at `start` as long as `start <= self.len()`.
     #[inline]
     #[must_use]
     pub fn find_slice_after(&self, data: &[u8], start: usize) -> Option<usize> {
-        self.find_slice_pos(data, 0, start, start)
-            .map(|(av, _, _)| av)
-    }
-
-    /// Check if the queue contains a certain byte sequence and return its starting position.
-    #[inline]
-    pub(crate) fn find_slice_pos(
-        &self,
-        data: &[u8],
-        start_chunk: usize,
-        start_offset: usize,
-        start_byte: usize,
-    ) -> Option<(usize, usize, usize)> {
         if data.is_empty() {
-            return Some((0, 0, 0));
+            return (start <= self.remain).then_some(start);
         }
-        self.find_slice_pos_nonempty(data, start_chunk, start_offset, start_byte)
-    }
-
-    /// Check if the queue contains a certain byte sequence and return its starting position.
-    fn find_slice_pos_nonempty(
-        &self,
-        data: &[u8],
-        mut start_chunk: usize,
-        mut start_offset: usize,
-        mut start_byte: usize,
-    ) -> Option<(usize, usize, usize)> {
-        debug_assert!(!data.is_empty(), "data is empty");
-        // the first byte in the sequence to match possible sequences
-        let first_byte = data[0];
-
-        'outer: loop {
-            let mut chunks = self.chunks().skip(start_chunk);
-            let mut sect = chunks.next()?;
-            let len = sect.len();
-            if start_offset >= len {
-                start_offset -= len;
-                start_chunk += 1;
-                continue;
-            }
-            let marked_byte = loop {
-                let sl = &sect.as_slice()[start_offset..];
-                let Some(av) = sl.iter().position(|x| *x == first_byte) else {
-                    sect = match chunks.next() {
-                        Some(vv) => vv,
-                        _ => return None,
-                    };
-                    start_offset = 0;
-                    start_chunk += 1;
-                    continue;
-                };
-                start_offset += av;
-                start_byte += av;
-                break start_byte;
-            };
-            let marked_chunk = start_chunk;
-            let marked_offset = start_offset;
-            let mut found_in = false;
-            let mut skipped_bytes = 0;
-            let data = data.iter().skip(1);
-            let mut sl = sect.as_slice()[(start_offset + 1)..].iter();
-            for av in data {
-                let bv = loop {
-                    let nxt = sl.next();
-                    let Some(bv) = nxt else {
-                        sect = match chunks.next() {
-                            Some(vv) => vv,
-                            _ => return None,
-                        };
-                        sl = sect.as_slice().iter();
-                        continue;
-                    };
-                    break *bv;
-                };
-                if !found_in && bv == first_byte {
-                    found_in = true;
-                    start_byte += skipped_bytes;
-                    start_offset += skipped_bytes;
-                    start_offset -= 1;
-                }
-                if bv == *av {
-                    skipped_bytes += 1;
-                    continue;
-                }
-                if !found_in {
-                    start_byte += skipped_bytes;
-                    start_offset += skipped_bytes;
-                }
-                continue 'outer;
-            }
-            return Some((marked_byte, marked_chunk, marked_offset));
+        if start >= self.remain || data.len() > self.remain - start {
+            return None;
         }
+        let cursor = QueueCursor::new(self);
+        cursor.find(data, start).map(|found| found.abs)
     }
 
     /// Split the queue on a certain byte sequence.
     #[inline]
     #[must_use]
-    pub const fn split_on<'b>(&'b self, needle: &'b [u8]) -> super::SplitOn<'a, 'b> {
-        super::SplitOn::new(self, needle, 0)
+    pub const fn split_on<'b>(&'b self, needle: &'b [u8], mode: crate::NeedleSplitMode) -> super::SplitOn<'a, 'b> {
+        super::SplitOn::new(self, needle, mode, 0)
     }
 
-    /// Split the queue on a certain byte sequence.
+    /// Split the queue at most `max` times on a certain byte sequence.
+    /// The last segment may contain the remainder, including any unmatched needles.
     #[inline]
     #[must_use]
-    pub const fn splitn_on<'b>(&'b self, needle: &'b [u8], max: usize) -> super::SplitOn<'a, 'b> {
-        super::SplitOn::new(self, needle, max)
+    pub const fn splitn_on<'b>(&'b self, needle: &'b [u8], mode: crate::NeedleSplitMode, max: usize) -> super::SplitOn<'a, 'b> {
+        super::SplitOn::new(self, needle, mode, max)
     }
 
     /// Iterates over each chunk of bytedata in the queue.
     #[inline]
     #[must_use]
     #[allow(clippy::should_implement_trait)]
-    pub fn into_iter(self) -> ChunkIter<'a> {
-        self.queue.into_iter()
+    pub const fn into_iter(self) -> ChunkIter<'a> {
+        #[repr(C)]
+        struct Destruct<'a> {
+            queue: core::mem::ManuallyDrop<LinkedRoot<'a>>,
+            remain: usize,
+        }
+        // SAFETY: `Self` and `Destruct` have the same memory layout due to `#[repr(C)]`.
+        let Destruct { queue, .. } = unsafe { core::mem::transmute::<Self, Destruct<'a>>(self) };
+        let queue = core::mem::ManuallyDrop::into_inner(queue);
+        queue.into_iter()
     }
 
     /// Iterates over each borrowed chunk of bytedata in the queue.
     #[inline]
     #[must_use]
-    pub fn iter(&self) -> crate::queue::LinkedIter<'a, '_> {
+    pub const fn iter(&self) -> crate::queue::LinkedIter<'a, '_> {
         self.queue.iter()
     }
 
@@ -723,7 +659,12 @@ impl<'a> Extend<crate::StringData<'a>> for ByteQueue<'a> {
     #[inline]
     fn extend<T: IntoIterator<Item = crate::StringData<'a>>>(&mut self, iter: T) {
         for i in iter {
+            let len = i.len();
+            if len == 0 {
+                continue;
+            }
             self.queue.push_back(i.into_bytedata());
+            self.remain += len;
         }
     }
 }
@@ -732,7 +673,12 @@ impl<'a> Extend<&'a str> for ByteQueue<'a> {
     #[inline]
     fn extend<T: IntoIterator<Item = &'a str>>(&mut self, iter: T) {
         for i in iter {
+            let len = i.len();
+            if len == 0 {
+                continue;
+            }
             self.queue.push_back(ByteData::from_borrowed(i.as_bytes()));
+            self.remain += len;
         }
     }
 }
@@ -744,7 +690,12 @@ impl Extend<alloc::string::String> for ByteQueue<'_> {
     #[inline]
     fn extend<T: IntoIterator<Item = alloc::string::String>>(&mut self, iter: T) {
         for i in iter {
+            let len = i.len();
+            if len == 0 {
+                continue;
+            }
             self.queue.push_back(ByteData::from_owned(i.into_bytes()));
+            self.remain += len;
         }
     }
 }
@@ -920,7 +871,7 @@ impl core::hash::Hash for ByteQueue<'_> {
     #[inline]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         for chunk in self.chunks() {
-            chunk.as_slice().hash(state);
+            state.write(chunk.as_slice());
         }
     }
 }
@@ -1106,5 +1057,140 @@ impl core::fmt::Write for crate::ByteQueue<'_> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         self.push_back(crate::ByteData::from_borrowed(s.as_bytes()).into_shared());
         Ok(())
+    }
+}
+
+/// A byte position within a `ByteQueue`, used for searching and splitting without rescanning from the head.
+#[derive(Clone)]
+pub(super) struct QueueCursor<'a, 'b> {
+    /// Iterator whose next item is the chunk containing the current position.
+    rest: super::LinkedIter<'a, 'b>,
+    /// Byte offset within the current chunk. Always less than the chunk length unless at the end of the queue.
+    offset: usize,
+    /// Absolute byte offset within the queue.
+    pub(super) abs: usize,
+}
+
+impl<'a, 'b> QueueCursor<'a, 'b> {
+    /// Create a cursor positioned at the start of the queue.
+    #[inline]
+    pub(super) const fn new(queue: &'b ByteQueue<'a>) -> Self {
+        let mut this = Self {
+            rest: queue.chunks(),
+            offset: 0,
+            abs: 0,
+        };
+        this.normalize();
+        this
+    }
+
+    /// Make sure `offset` points into the current chunk (or that the cursor is at the end).
+    #[inline]
+    const fn normalize(&mut self) {
+        while let Some(chunk) = self.rest.peek() {
+            let len = chunk.len();
+            if self.offset < len {
+                return;
+            }
+            self.offset -= len;
+            self.rest.next();
+        }
+        // past the end; only reachable when advancing beyond the queue length, which callers avoid
+        self.offset = 0;
+    }
+
+    /// The chunk the cursor currently points into.
+    #[inline]
+    const fn current(&mut self) -> Option<&'b ByteData<'a>> {
+        self.rest.peek()
+    }
+
+    /// Move the cursor forward by `n` bytes.
+    #[inline]
+    pub(super) const fn advance(&mut self, n: usize) {
+        self.offset += n;
+        self.abs += n;
+        self.normalize();
+    }
+
+    /// Check if `needle` matches at the current position.
+    /// Returns `None` if the queue ends before the needle could be fully compared.
+    fn matches_here(&self, mut needle: &[u8]) -> Option<bool> {
+        let mut chunks = self.rest.clone();
+        let mut offset = self.offset;
+        while !needle.is_empty() {
+            let chunk = &chunks.next()?.as_slice()[offset..];
+            let n = chunk.len().min(needle.len());
+            if chunk[..n] != needle[..n] {
+                return Some(false);
+            }
+            needle = &needle[n..];
+            offset = 0;
+        }
+        Some(true)
+    }
+
+    /// Find the next occurrence of `needle` at or after the cursor position.
+    /// Returns a cursor positioned at the start of the match.
+    pub(super) fn find(&self, needle: &[u8], offset: usize) -> Option<Self> {
+        debug_assert!(!needle.is_empty(), "needle is empty");
+        let first_byte = needle[0];
+        let mut cur = self.clone();
+        if offset != 0 {
+            cur.advance(offset);
+        }
+        loop {
+            let chunk = &cur.current()?.as_slice()[cur.offset..];
+            let Some(pos) = chunk.iter().position(|bv| *bv == first_byte) else {
+                cur.advance(chunk.len());
+                continue;
+            };
+            cur.offset += pos;
+            cur.abs += pos;
+            // fast path for when the whole needle is within the current chunk
+            let in_chunk = &chunk[pos..];
+            let matched = if in_chunk.len() >= needle.len() {
+                in_chunk.starts_with(needle)
+            } else {
+                // if the queue ends before the needle fits, no later position can match either
+                cur.matches_here(needle)?
+            };
+            if matched {
+                return Some(cur);
+            }
+            cur.advance(1);
+        }
+    }
+
+    /// Take the next `n` bytes as a new queue and move the cursor past them.
+    pub(super) fn take_queue(&mut self, mut n: usize) -> ByteQueue<'a> {
+        let mut out = ByteQueue::new();
+        while n != 0 {
+            let Some(chunk) = self.current() else {
+                break;
+            };
+            let take = (chunk.len() - self.offset).min(n);
+            out.push_back(chunk.sliced(self.offset..self.offset + take));
+            n -= take;
+            self.advance(take);
+        }
+        out
+    }
+
+    /// Collect all remaining bytes as a new queue.
+    pub(super) fn rest_queue(&self) -> ByteQueue<'a> {
+        let mut out = ByteQueue::new();
+        let mut chunks = self.rest.clone();
+        if let Some(first) = chunks.next() {
+            if self.offset == 0 {
+                out.push_back(first.clone());
+            } else {
+                out.push_back(first.sliced(self.offset..));
+            }
+        }
+        for chunk in chunks {
+            out.push_back(chunk.clone());
+        }
+        out
     }
 }

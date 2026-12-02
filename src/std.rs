@@ -3,18 +3,12 @@ use std::io::{BufRead, IoSliceMut, Read, Write};
 use crate::{ByteData, SharedBytes, SharedBytesBuilder};
 
 fn read_until_inner(dd: &[u8], byte: u8, buf: &mut Vec<u8>) -> usize {
-    let len = dd.len();
-    let mut i = 0;
-    while i < len {
-        if dd[i] == byte {
-            i += 1;
-            buf.extend_from_slice(&dd[..i]);
-            return i;
-        }
-        i += 1;
+    if let Some(pos) = dd.iter().position(|&x| x == byte) {
+        buf.extend_from_slice(&dd[..=pos]);
+        return pos + 1;
     }
     buf.extend_from_slice(dd);
-    len
+    dd.len()
 }
 
 fn read_vectored_inner(mut slic: *const u8, len: usize, bufs: &mut [IoSliceMut<'_>]) -> usize {
@@ -28,7 +22,7 @@ fn read_vectored_inner(mut slic: *const u8, len: usize, bufs: &mut [IoSliceMut<'
             continue;
         }
 
-        let blen = buf.len().min(len);
+        let blen = buf.len().min(left);
         // SAFETY: we know that the buffer is large enough as we checked it before
         unsafe { core::ptr::copy_nonoverlapping(slic, buf.as_mut_ptr(), blen) };
         // SAFETY: the pointer gets moved by `blen` which is guaranteed to be in bounds
@@ -44,7 +38,7 @@ impl Read for ByteData<'_> {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let len = buf.len().min(self.len());
-        buf.copy_from_slice(&self.as_slice()[..len]);
+        buf[..len].copy_from_slice(&self.as_slice()[..len]);
         self.make_sliced(len..);
         Ok(len)
     }
@@ -111,7 +105,7 @@ impl Read for SharedBytes {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let len = buf.len().min(self.len());
-        buf.copy_from_slice(&self.as_slice()[..len]);
+        buf[..len].copy_from_slice(&self.as_slice()[..len]);
         self.make_sliced(len, self.len() - len);
         Ok(len)
     }
@@ -178,8 +172,19 @@ impl Write for SharedBytesBuilder {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let len = buf.len();
-        self.extend_from_slice(buf);
-        Ok(len)
+        let max_available = self.max_available();
+        if max_available == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "write failed as the buffer is full",
+            ));
+        }
+        if len <= max_available {
+            self.extend_from_slice(buf);
+            return Ok(len)
+        }
+        self.extend_from_slice(&buf[..max_available]);
+        Ok(max_available)
     }
 
     #[inline]
@@ -204,22 +209,30 @@ impl Write for SharedBytesBuilder {
                     // SAFETY: the pointer gets moved by `ml` which is guaranteed to be in bounds
                     targ = unsafe { targ.add(ml) };
                     len += ml;
+                } else if max == len {
+                    break;
+                } else {
+                    // if the buffer was of zero length
+                    continue;
                 }
             }
             len
         }
-        let mut len = 0;
+        let mut len = 0_usize;
         for buf in bufs {
-            len += buf.len();
+            len = len.saturating_add(buf.len());
         }
         if len == 0 {
             return Ok(0);
         }
         self.reserve(len);
-        let out_len = self.apply_unfilled(|targ| {
-            let out_len = inner(targ, bufs);
-            (out_len, out_len)
-        });
+        // SAFETY: `apply_unfilled_uninit` requires the caller to ensure the buffer is properly allocated and uninitialized.
+        let out_len = unsafe {
+            self.apply_unfilled_uninit(|targ| {
+                let out_len = inner(targ, bufs);
+                (out_len, out_len)
+            })
+        };
         if out_len != 0 {
             Ok(out_len)
         } else {

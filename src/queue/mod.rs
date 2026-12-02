@@ -21,7 +21,7 @@ mod linked_root;
 
 pub use byte_iter::{ByteIter, OwnedByteIter};
 pub use byte_queue::ByteQueue;
-pub use char_iter::{CharIndecies, CharIter, OwnedCharIter};
+pub use char_iter::{CharIndecies, CharIndices, CharIter, OwnedCharIter};
 pub use chunk_iter::{ChunkIter, StrChunkIter};
 pub use drain::{DrainBytes, DrainChars};
 pub use linked_iter::{LinkedIter, LinkedStrIter};

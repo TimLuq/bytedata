@@ -4,13 +4,15 @@ use core::mem::MaybeUninit;
 #[allow(missing_debug_implementations)]
 #[derive(Clone)]
 pub struct LinkedIter<'a, 'b> {
+    offset: usize,
     #[cfg(feature = "alloc")]
     chamber: Option<&'b crate::ByteData<'a>>,
     #[cfg(feature = "alloc")]
     node: Option<&'b super::linked_node_leaf::LinkedNodeLeaf<'a>>,
+    #[cfg(feature = "alloc")]
+    count: usize,
     #[cfg(not(feature = "alloc"))]
     data: &'b super::linked_node_data::LinkedNodeData<'a>,
-    offset: usize,
 }
 
 #[cfg(feature = "alloc")]
@@ -19,31 +21,19 @@ impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
     pub(super) const fn new(
         chamber: Option<&'b crate::ByteData<'a>>,
         node: Option<&'b super::linked_node_leaf::LinkedNodeLeaf<'a>>,
+        count: usize,
     ) -> Self {
         Self {
             chamber,
             node,
             offset: 0,
+            count,
         }
     }
 
-    fn item_len(&self) -> usize {
-        let Some(mut node) = self.node else {
-            return usize::from(self.chamber.is_some());
-        };
-        let data = &node.data;
-
-        let len = data.len as usize - self.offset;
-        let mut len = len;
-        // SAFETY: the pointer is either null or points to a valid node
-        while let Some(aa) = unsafe { node.next.as_ref() } {
-            len += aa.data.len as usize;
-            node = aa;
-        }
-        if self.chamber.is_some() {
-            len += 1;
-        }
-        len
+    #[inline]
+    const fn item_len(&self) -> usize {
+        self.count
     }
 }
 
@@ -60,23 +50,40 @@ impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
     }
 }
 
-#[allow(single_use_lifetimes)]
+#[allow(single_use_lifetimes, clippy::multiple_inherent_impl)]
 impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
     /// Skips the next `n` items.
     #[inline]
     #[must_use]
-    pub fn skip(mut self, n: usize) -> Self {
+    pub const fn skip(mut self, n: usize) -> Self {
         if n != 0 {
             self.skip_mut(n);
         }
         self
     }
 
+    /// Clones the iterator.
+    #[must_use]
+    #[inline]
+    pub const fn clone(&self) -> Self {
+        Self {
+            offset: self.offset,
+            #[cfg(feature = "alloc")]
+            chamber: self.chamber,
+            #[cfg(feature = "alloc")]
+            node: self.node,
+            #[cfg(feature = "alloc")]
+            count: self.count,
+            #[cfg(not(feature = "alloc"))]
+            data: self.data,
+        }
+    }
+
     /// Skips the next `n` items.
     #[inline]
-    pub fn skip_mut(&mut self, n: usize) -> &mut Self {
+    pub const fn skip_mut(&mut self, n: usize) -> &mut Self {
         #[allow(single_use_lifetimes)]
-        fn skip_mut_inner<'a: 'b, 'b>(this: &mut LinkedIter<'a, 'b>, mut n: usize) {
+        const fn skip_mut_inner<'a: 'b, 'b>(this: &mut LinkedIter<'a, 'b>, mut n: usize) {
             #[cfg(feature = "alloc")]
             if this.chamber.take().is_some() {
                 n -= 1;
@@ -105,7 +112,8 @@ impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
                     continue;
                 }
 
-                let skip = core::cmp::min(n, data.len as usize - this.offset);
+                let max_skip = data.len as usize - this.offset;
+                let skip = if n < max_skip { n } else { max_skip };
                 this.offset += skip;
                 n -= skip;
             }
@@ -117,16 +125,16 @@ impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
         skip_mut_inner(self, n);
         self
     }
-}
 
-impl<'a: 'b, 'b> Iterator for LinkedIter<'a, 'b> {
-    type Item = &'b crate::ByteData<'a>;
-
+    /// Peeks at the next item without advancing the iterator.
+    #[must_use]
     #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        fn inner<'a: 'b, 'b>(this: &mut LinkedIter<'a, 'b>) -> Option<&'b crate::ByteData<'a>> {
+    pub const fn peek(&mut self) -> Option<&'b crate::ByteData<'a>> {
+        const fn inner<'a: 'b, 'b>(this: &mut LinkedIter<'a, 'b>) -> Option<&'b crate::ByteData<'a>> {
             #[cfg(feature = "alloc")]
-            let node = this.node?;
+            let Some(node) = this.node else {
+                return None;
+            };
             #[cfg(feature = "alloc")]
             let data = &node.data;
             #[cfg(not(feature = "alloc"))]
@@ -135,7 +143,6 @@ impl<'a: 'b, 'b> Iterator for LinkedIter<'a, 'b> {
             if this.offset < data.len as usize {
                 let ret: &MaybeUninit<crate::ByteData<'a>> =
                     &data.data[(data.beg as usize + this.offset) % data.data.len()];
-                this.offset += 1;
                 // SAFETY: the beg and len indicate a valid slot
                 return Some(unsafe { ret.assume_init_ref() });
             }
@@ -148,8 +155,62 @@ impl<'a: 'b, 'b> Iterator for LinkedIter<'a, 'b> {
                 // SAFETY: the pointer is either null or points to a valid node
                 this.node = unsafe { node.next.as_ref() };
                 this.offset = 0;
-                this.next()
+                inner(this)
             }
+        }
+
+        if self.item_len() == 0 {
+            return None;
+        }
+
+        #[cfg(feature = "alloc")]
+        if let Some(val) = self.chamber {
+            return Some(val);
+        }
+
+        inner(self)
+    }
+    
+    /// Advances the iterator and returns the next item.
+    #[must_use]
+    #[inline]
+    pub const fn next(&mut self) -> Option<&'b crate::ByteData<'a>> {
+        const fn inner<'a: 'b, 'b>(this: &mut LinkedIter<'a, 'b>) -> Option<&'b crate::ByteData<'a>> {
+            #[cfg(feature = "alloc")]
+            let Some(node) = this.node else {
+                return None;
+            };
+            #[cfg(feature = "alloc")]
+            let data = &node.data;
+            #[cfg(not(feature = "alloc"))]
+            let data = this.data;
+
+            if this.offset < data.len as usize {
+                let ret: &MaybeUninit<crate::ByteData<'a>> =
+                    &data.data[(data.beg as usize + this.offset) % data.data.len()];
+                this.offset += 1;
+                #[cfg(feature = "alloc")]
+                {
+                    this.count -= 1;
+                };
+                // SAFETY: the beg and len indicate a valid slot
+                return Some(unsafe { ret.assume_init_ref() });
+            }
+
+            #[cfg(not(feature = "alloc"))]
+            return None;
+
+            #[cfg(feature = "alloc")]
+            {
+                // SAFETY: the pointer is either null or points to a valid node
+                this.node = unsafe { node.next.as_ref() };
+                this.offset = 0;
+                inner(this)
+            }
+        }
+
+        if self.item_len() == 0 {
+            return None;
         }
 
         #[cfg(feature = "alloc")]
@@ -158,6 +219,15 @@ impl<'a: 'b, 'b> Iterator for LinkedIter<'a, 'b> {
         }
 
         inner(self)
+    }
+}
+
+impl<'a: 'b, 'b> Iterator for LinkedIter<'a, 'b> {
+    type Item = &'b crate::ByteData<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        LinkedIter::next(self)
     }
 
     #[inline]

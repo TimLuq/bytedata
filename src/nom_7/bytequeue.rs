@@ -173,22 +173,49 @@ impl<'b> nom::FindToken<&'b char> for crate::ByteQueue<'_> {
 
 #[cfg(feature = "alloc")]
 impl nom::HexDisplay for crate::ByteQueue<'_> {
+    #[track_caller]
     #[inline]
     fn to_hex(&self, chunk_size: usize) -> alloc::string::String {
         self.to_hex_from(chunk_size, 0)
     }
 
+    #[track_caller]
     #[inline]
-    fn to_hex_from(&self, chunk_size: usize, from: usize) -> alloc::string::String {
+    fn to_hex_from(&self, chunk_size: usize, mut from: usize) -> alloc::string::String {
         use core::fmt::Write;
-        let len = self.len() - from;
+        use alloc::string::String;
+        assert!(chunk_size != 0, "chunk_size must be non-zero");
+        let len = self.len().saturating_sub(from);
+        if len == 0 {
+            return String::new();
+        }
         #[allow(clippy::integer_division)]
-        let mut st = alloc::string::String::with_capacity((len << 1) + 1 + (len / chunk_size));
-        for (i, chunk) in self.bytes().skip(from).enumerate() {
-            if i % chunk_size == 0 {
-                st.push('\n');
+        let cap = (len << 2_u8) + len + (((len / chunk_size) + 1) << 4_u8);
+        let mut st = String::with_capacity(cap);
+        let mut it = self.bytes().skip(from);
+        let mut hexbuf = String::with_capacity(chunk_size * 3);
+        let mut pntbuf = String::with_capacity(chunk_size + 1);
+        pntbuf.push('\t');
+        while it.size_hint().0 > 0 {
+            hexbuf.clear();
+            pntbuf.truncate(1);
+            write!(st, "{from:08x}\t").unwrap();
+            from += chunk_size;
+            for _ in 0..chunk_size {
+                if let Some(byte) = it.next() {
+                    write!(hexbuf, "{byte:02x} ").unwrap();
+                    if (32..=126).contains(&byte) {
+                        pntbuf.push(byte as char);
+                    } else {
+                        pntbuf.push('.');
+                    }
+                } else {
+                    hexbuf.push_str("   "); // 3 spaces for missing byte
+                }
             }
-            write!(st, "{chunk:02x}").unwrap();
+            st.push_str(hexbuf.as_str());
+            st.push_str(pntbuf.as_str());
+            st.push('\n');
         }
         st
     }

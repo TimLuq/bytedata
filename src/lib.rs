@@ -22,7 +22,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
     all(feature = "nightly", feature = "core_io_borrowed_buf"),
-    feature(core_io_borrowed_buf)
+    feature(core_io, core_io_borrowed_buf)
 )]
 #![warn(clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::missing_docs_in_private_items)]
@@ -137,6 +137,9 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
+#[cfg(feature = "alloc")]
+mod refcount;
+
 mod bytedata;
 use core::panic;
 
@@ -168,6 +171,13 @@ mod shared_str_builder;
 #[cfg(feature = "alloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub use self::shared_str_builder::*;
+
+#[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+mod owned_ref_mapping;
+#[cfg(feature = "alloc")]
+#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+pub use self::owned_ref_mapping::*;
 
 mod stringdata;
 pub use self::stringdata::*;
@@ -381,6 +391,8 @@ impl<'a> StrSliceResult<'a> {
     /// Will panic if the slice was [`StrSliceResult::OutOfBounds`] or would result in [`StrSliceResult::InvalidUtf8`].
     #[must_use]
     #[inline]
+    #[track_caller]
+    #[allow(clippy::panic)]
     pub const fn unwrap(self) -> &'a str {
         match self {
             StrSliceResult::Success(st) => st,
@@ -426,11 +438,13 @@ pub const fn const_slice_str(data: &'_ str, range: core::ops::Range<usize>) -> S
     if start > end || end > data.len() {
         return StrSliceResult::OutOfBounds;
     }
-    if start != 0 && data[start] & 0b1100_0000 == 0b1000_0000 {
-        return StrSliceResult::InvalidUtf8;
-    }
-    if end != data.len() && data[end] & 0b1100_0000 == 0b1000_0000 {
-        return StrSliceResult::InvalidUtf8;
+    if start != end {
+        if start != 0 && data[start] & 0b1100_0000 == 0b1000_0000 {
+            return StrSliceResult::InvalidUtf8;
+        }
+        if end != data.len() && data[end] & 0b1100_0000 == 0b1000_0000 {
+            return StrSliceResult::InvalidUtf8;
+        }
     }
     // SAFETY: the range is within bounds
     let data = unsafe { data.as_ptr().add(start) };
@@ -592,10 +606,11 @@ pub const fn const_split_once_str<'a>(
     }
 }
 
-/// Helper function to get the next UTF-8 char from a byte slice.
+/// Helper function to get the next UTF-8-like char from a byte slice.
 /// Returns the value of the first char and the number of bytes the code point is encoded at.
 ///
 /// Returns `(0, 0)` if the input is empty or if the next value incorrectly encodes a code point.
+/// The returned value may represent a surrogate code point, an overlong encoding, or a "code point" in the range U+110000 - U+1FFFFF.
 #[inline]
 #[must_use]
 pub const fn const_utf8_char_next(data: &[u8]) -> (u32, u32) {
@@ -632,6 +647,61 @@ pub const fn const_utf8_char_next(data: &[u8]) -> (u32, u32) {
     }
     #[allow(clippy::cast_possible_truncation)]
     (value, 1 + len as u32)
+}
+
+/// Convert a `Bound::Excluded` start bound into an inclusive start index.
+///
+/// # Panics
+///
+/// Panics if `start == usize::MAX`, matching the behavior of slice indexing in `core`.
+#[inline]
+#[track_caller]
+pub(crate) const fn bound_excluded_start(start: usize) -> usize {
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    #[allow(clippy::panic)]
+    const fn overflow() -> ! {
+        panic!("attempted to index slice from after maximum usize");
+    }
+    match start.checked_add(1) {
+        Some(start) => start,
+        None => overflow(),
+    }
+}
+
+/// Convert a `Bound::Included` end bound into an exclusive end index.
+///
+/// # Panics
+///
+/// Panics if `end == usize::MAX`, matching the behavior of slice indexing in `core`.
+#[inline]
+#[track_caller]
+pub(crate) const fn bound_included_end(end: usize) -> usize {
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    #[allow(clippy::panic)]
+    const fn overflow() -> ! {
+        panic!("attempted to index slice up to maximum usize");
+    }
+    match end.checked_add(1) {
+        Some(end) => end,
+        None => overflow(),
+    }
+}
+
+/// Specifies how the needle should be treated when splitting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum NeedleSplitMode {
+    /// Remove the needle from all yielded items.
+    Remove,
+    /// Keep the needle at the start of all yielded items except the first.
+    KeepStart,
+    /// Keep the needle at the end of all yielded items except the last.
+    KeepEnd
 }
 
 #[cfg(test)]

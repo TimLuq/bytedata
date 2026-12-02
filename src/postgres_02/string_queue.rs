@@ -8,7 +8,7 @@ use crate::StringQueue;
 
 impl<'a> FromSql<'a> for StringQueue<'a> {
     #[inline]
-    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<StringQueue<'a>, Box<dyn Error + Sync + Send>> {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
         <&str as FromSql>::from_sql(ty, raw).map(StringQueue::from)
     }
 
@@ -20,9 +20,13 @@ impl<'a> FromSql<'a> for StringQueue<'a> {
 
 impl ToSql for StringQueue<'_> {
     #[inline]
-    fn to_sql(&self, _ty: &Type, w: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        match ty.name() {
+            "ltree" | "lquery" | "ltxtquery" => out.extend_from_slice(&[1]),
+            _ => {}
+        }
         for chunk in self.chunks() {
-            w.extend_from_slice(chunk.as_bytes());
+            out.extend_from_slice(chunk.as_bytes());
         }
         Ok(IsNull::No)
     }
@@ -32,6 +36,7 @@ impl ToSql for StringQueue<'_> {
         <&str as ToSql>::accepts(ty)
     }
 
+    #[inline]
     fn to_sql_checked(
         &self,
         ty: &Type,

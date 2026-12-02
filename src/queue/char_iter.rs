@@ -61,15 +61,19 @@ impl<'a, 'b> Iterator for CharIter<'a, 'b> {
     }
 }
 
+/// Alias for `CharIndices`. Use `CharIndices` instead.
+#[deprecated(note = "Use `CharIndices` instead", since = "0.1.23")]
+pub type CharIndecies<'a, 'b> = CharIndices<'a, 'b>;
+
 /// An iterator over the characters of a [`StringQueue`].
 #[allow(missing_debug_implementations)]
 #[derive(Clone)]
-pub struct CharIndecies<'a, 'b> {
+pub struct CharIndices<'a, 'b> {
     bytes: super::ByteIter<'a, 'b>,
     offset: usize,
 }
 
-impl<'a, 'b> CharIndecies<'a, 'b> {
+impl<'a, 'b> CharIndices<'a, 'b> {
     #[inline]
     pub(super) fn new(queue: &'b StringQueue<'a>) -> Self {
         Self {
@@ -84,7 +88,7 @@ impl<'a, 'b> CharIndecies<'a, 'b> {
     clippy::needless_lifetimes,
     clippy::elidable_lifetime_names
 )]
-impl<'a, 'b> Iterator for CharIndecies<'a, 'b> {
+impl<'a, 'b> Iterator for CharIndices<'a, 'b> {
     type Item = (usize, char);
 
     #[allow(clippy::missing_inline_in_public_items)]

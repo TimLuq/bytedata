@@ -27,7 +27,10 @@ impl<'a, 'b> ByteIter<'a, 'b> {
     #[inline]
     #[must_use]
     pub const fn skip(mut self, n: usize) -> Self {
-        self.offset += n;
+        match self.offset.checked_add(n) {
+            Some(new_offset) => self.offset = new_offset,
+            None => self.offset = self.len,
+        }
         if self.offset >= self.len {
             self.chunk = None;
             self.offset = 0;
@@ -39,7 +42,10 @@ impl<'a, 'b> ByteIter<'a, 'b> {
     /// Skip the next `n` bytes.
     #[inline]
     pub(crate) fn skip_mut(&mut self, n: usize) -> &mut Self {
-        self.offset += n;
+        match self.offset.checked_add(n) {
+            Some(new_offset) => self.offset = new_offset,
+            None => self.offset = self.len,
+        }
         if self.offset >= self.len {
             self.chunk = None;
             self.offset = 0;
@@ -195,12 +201,13 @@ impl<'a> OwnedByteIter<'a> {
     #[must_use]
     pub fn take(mut self, n: usize) -> Self {
         while self.len() > n {
-            // SAFETY: `pop_back` is only called when `self.len() > n`.
+            // SAFETY: `pop_back` is only called when `self.len() > n`, and as such the chunk is guaranteed to exist.
             let mut av = unsafe { self.inner.pop_back().unwrap_unchecked() };
             if self.len() >= n {
                 continue;
             }
-            av.make_sliced(..av.len() - n);
+
+            av.make_sliced(..n - self.inner.len());
             self.inner.push_back(av);
             break;
         }

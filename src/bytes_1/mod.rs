@@ -15,39 +15,15 @@ mod shared_bytes;
 #[cfg(feature = "alloc")]
 mod shared_bytes_builder;
 
-#[cfg(all(not(feature = "bytes_1_safe"), feature = "alloc"))]
+#[cfg(all(not(feature = "bytes_1_safe"), feature = "bytes_1_unsafe", feature = "alloc"))]
 /// A struct containing (hopefully) the same ABI as `Bytes` from the `bytes` crate.
 #[allow(dead_code)]
 struct SBytes {
     ptr: *const u8,
     len: usize,
     data: AtomicPtr<()>,
-    vtable: &'static SBytesVtable,
+    vtable: *const (),
 }
 
-#[cfg(all(not(feature = "bytes_1_safe"), feature = "alloc"))]
+#[cfg(all(not(feature = "bytes_1_safe"), feature = "bytes_1_unsafe", feature = "alloc"))]
 unsafe impl Sync for SBytes {}
-
-#[cfg(all(not(feature = "bytes_1_safe"), feature = "alloc"))]
-impl SBytes {
-    const fn into_bytes(self) -> bytes::Bytes {
-        unsafe { core::mem::transmute::<SBytes, bytes::Bytes>(self) }
-    }
-}
-
-#[cfg(all(not(feature = "bytes_1_safe"), feature = "alloc"))]
-/// A struct containing (hopefully) the same ABI as the hidden `Vtable` from the `bytes` crate.
-#[allow(dead_code)]
-struct SBytesVtable {
-    /// fn(data, ptr, len)
-    pub clone: unsafe fn(&AtomicPtr<()>, *const u8, usize) -> bytes::Bytes,
-    /// fn(data, ptr, len)
-    ///
-    /// takes `Bytes` to value
-    pub into_vec: unsafe fn(*mut (), *const u8, usize) -> alloc::vec::Vec<u8>,
-    pub into_mut: unsafe fn(*mut (), *const u8, usize) -> bytes::BytesMut,
-    /// fn(data)
-    pub is_unique: unsafe fn(&AtomicPtr<()>) -> bool,
-    /// fn(data, ptr, len)
-    pub drop: unsafe fn(*mut (), *const u8, usize),
-}
