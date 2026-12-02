@@ -191,7 +191,7 @@ impl<I: Iterator<Item = char>> core::iter::Iterator for DynamicUtf8CharIndices<I
     fn next(&mut self) -> Option<Self::Item> {
         self.iter.next().map(|ch| {
             let offset = self.offset;
-            self.offset += ch.len_utf8();
+            self.offset = self.offset.checked_add(ch.len_utf8()).expect("overflow in offset");
             (offset, ch)
         })
     }

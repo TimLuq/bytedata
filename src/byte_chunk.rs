@@ -204,6 +204,11 @@ impl ByteChunk {
         };
         Self::slice(self, start, end);
     }
+
+    /// Clear the `ByteChunk`, setting its length to zero.
+    pub const fn clear(&mut self) {
+        self.len = 0;
+    }
 }
 
 impl<T: core::ops::Deref<Target = [u8]>> PartialEq<T> for ByteChunk {

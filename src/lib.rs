@@ -172,13 +172,6 @@ mod shared_str_builder;
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
 pub use self::shared_str_builder::*;
 
-#[cfg(feature = "alloc")]
-#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
-mod owned_ref_mapping;
-#[cfg(feature = "alloc")]
-#[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
-pub use self::owned_ref_mapping::*;
-
 mod stringdata;
 pub use self::stringdata::*;
 

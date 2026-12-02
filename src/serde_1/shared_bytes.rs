@@ -13,7 +13,7 @@ impl serde::ser::Serialize for SharedBytes {
 
 struct ByteDataVisitor;
 
-impl serde::de::Visitor<'_> for ByteDataVisitor {
+impl<'de> serde::de::Visitor<'de> for ByteDataVisitor {
     type Value = SharedBytes;
 
     #[inline]
@@ -35,6 +35,40 @@ impl serde::de::Visitor<'_> for ByteDataVisitor {
     {
         Ok(v.into())
     }
+
+    #[inline]
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde_1::de::SeqAccess<'de>,
+    {
+        visit_seq_impl(seq)
+    }
+}
+
+fn visit_seq_impl<'de, A>(mut seq: A) -> Result<SharedBytes, A::Error>
+where
+    A: serde_1::de::SeqAccess<'de>,
+{
+    let Some(mut byte) = seq.next_element::<u8>()? else {
+        return Ok(SharedBytes::default());
+    };
+    let mut chunk = crate::ByteChunk::default();
+    let cap = seq.size_hint().unwrap_or(32).saturating_add(2);
+    let mut shared = crate::SharedBytesBuilder::with_capacity(cap);
+    loop {
+        if !chunk.push(byte) {
+            shared.extend_from_slice(&chunk);
+            chunk.clear();
+            _ = chunk.push(byte);
+        }
+        if let Some(next_byte) = seq.next_element::<u8>()? {
+            byte = next_byte;
+        } else {
+            shared.extend_from_slice(&chunk);
+            break;
+        }
+    }
+    Ok(shared.build())
 }
 
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]

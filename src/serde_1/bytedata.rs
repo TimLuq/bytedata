@@ -92,7 +92,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for StaticByteDataVisitor {
     }
 }
 
-impl serde::de::Visitor<'_> for StaticByteDataVisitor {
+impl<'de> serde::de::Visitor<'de> for StaticByteDataVisitor {
     type Value = ByteData<'static>;
 
     #[inline]
@@ -124,6 +124,63 @@ impl serde::de::Visitor<'_> for StaticByteDataVisitor {
     fn visit_byte_buf<E: serde::de::Error>(self, v: alloc::vec::Vec<u8>) -> Result<Self::Value, E> {
         Ok(ByteData::from_owned(v))
     }
+
+    #[inline]
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde_1::de::SeqAccess<'de>,
+    {
+        visit_seq_impl(seq)
+    }
+}
+
+fn visit_seq_impl<'de, 'a, A>(mut seq: A) -> Result<crate::ByteData<'a>, A::Error>
+where
+    A: serde_1::de::SeqAccess<'de>,
+{
+    let mut chunk = crate::ByteChunk::default();
+    #[cfg(feature = "alloc")]
+    let mut overflow = None;
+    while let Some(byte) = seq.next_element::<u8>()? {
+        if chunk.push(byte) {
+            continue;
+        }
+
+        #[cfg(feature = "alloc")]
+        {
+            overflow = Some(byte);
+            break;
+        }
+
+        #[cfg(not(feature = "alloc"))]
+        return Err(serde::de::Error::custom(
+            "the `alloc` or `std` feature is required in `bytedata` for ephemeral byte data",
+        ));
+    }
+
+    #[cfg(feature = "alloc")]
+    if let Some(mut byte) = overflow {
+        let cap = seq.size_hint().unwrap_or(32).saturating_add(18);
+        let mut shared = crate::SharedBytesBuilder::with_capacity(cap);
+        shared.extend_from_slice(&chunk);
+        chunk.clear();
+        loop {
+            if !chunk.push(byte) {
+                shared.extend_from_slice(&chunk);
+                chunk.clear();
+                _ = chunk.push(byte);
+            }
+            if let Some(next_byte) = seq.next_element::<u8>()? {
+                byte = next_byte;
+            } else {
+                shared.extend_from_slice(&chunk);
+                break;
+            }
+        }
+        return Ok(crate::ByteData::from_shared(shared.build()));
+    }
+
+    Ok(crate::ByteData::from_byte_chunk(chunk))
 }
 
 struct ByteDataVisitor;
@@ -165,6 +222,14 @@ impl<'de> serde::de::Visitor<'de> for ByteDataVisitor {
     #[inline]
     fn visit_byte_buf<E: serde::de::Error>(self, v: alloc::vec::Vec<u8>) -> Result<Self::Value, E> {
         Ok(ByteData::from_owned(v))
+    }
+
+    #[inline]
+    fn visit_seq<A>(self, seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        visit_seq_impl(seq)
     }
 }
 

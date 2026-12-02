@@ -113,6 +113,18 @@ impl<'a, T> TakeExtBytesInner<'a, T> {
     }
 }
 
+/// Similarly to `SharedBytes`, an optimized representation of external byte data less than 4G in total size.
+/// Will be stored on stack instead of boxed.
+#[repr(C)]
+pub(crate) struct ExtBytesInline {
+    data: *const ExtBytesWrapper,
+    len: u32,
+    offset: u32,
+}
+impl ExtBytesInline {
+    
+}
+
 #[repr(C)]
 union ExtBytesData {
     data: *mut ExtBytesRef,

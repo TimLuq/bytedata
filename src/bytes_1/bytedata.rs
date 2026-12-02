@@ -72,7 +72,7 @@ impl<'a> From<ByteData<'a>> for bytes::Bytes {
 impl From<bytes::Bytes> for ByteData<'_> {
     #[inline]
     fn from(dat: bytes::Bytes) -> Self {
-        if dat.len() < crate::ByteChunk::LEN {
+        if dat.len() <= crate::ByteChunk::LEN {
             return Self::from_chunk_slice(dat.as_ref());
         }
 

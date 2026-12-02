@@ -385,7 +385,17 @@ impl<'a> ByteData<'a> {
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub fn from_concat(dat: &[&'a [u8]]) -> Self {
         fn from_concat_inner<'a>(dat: &[&'a [u8]]) -> ByteData<'a> {
-            let len = dat.iter().map(|x| x.len()).sum();
+            let mut len = 0_u64;
+            for xv in dat.iter() {
+                len = len.saturating_add(xv.len() as u64);
+            }
+            let mut buf = crate::SharedBytesBuilder::new();
+            assert!(
+                (buf.max_available() as u64) >= len && len < (usize::MAX as u64),
+                "Not enough capacity in SharedBytesBuilder"
+            );
+            #[allow(clippy::cast_possible_truncation)]
+            let len = len as usize;
             if len <= crate::ByteChunk::LEN {
                 let mut buf = [0_u8; crate::ByteChunk::LEN];
                 let mut at = 0;
@@ -395,7 +405,7 @@ impl<'a> ByteData<'a> {
                 }
                 return ByteData::from_chunk_slice(&buf[..at]);
             }
-            let mut buf = crate::SharedBytesBuilder::with_capacity(len);
+            buf.reserve(len);
             for x in dat {
                 buf.extend_from_slice(x);
             }

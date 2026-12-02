@@ -85,6 +85,7 @@ impl SharedBytesBuilder {
         }
     }
 
+    #[track_caller]
     const fn cap_check(cap: usize, alignment: usize) -> usize {
         let alignment = if alignment < core::mem::align_of::<SharedBytesMeta>() {
             core::mem::align_of::<SharedBytesMeta>()
@@ -94,7 +95,7 @@ impl SharedBytesBuilder {
         let max_cap = MAX_CAP - SharedBytesMeta::compute_start_offset(alignment) as usize;
         assert!(
             cap <= max_cap,
-            "SharedBytesBuilder::with_aligned_capacity: capacity too large"
+            "capacity overflow"
         );
         alignment
     }
@@ -159,9 +160,9 @@ impl SharedBytesBuilder {
         if off == MAX_CAP {
             return;
         }
-        let new_len = if off >= 0x0000_8000 {
-            (off & 0xFFFF_8000)
-                .saturating_add(0x0000_8000)
+        let new_len = if off >= 0x0000_4000 {
+            (off & 0xFFFF_C000)
+                .saturating_mul(2)
                 .min(MAX_CAP)
         } else {
             (off + 7).next_power_of_two()
@@ -172,6 +173,9 @@ impl SharedBytesBuilder {
     /// Reserves capacity for at least `additional` more bytes to be written to the buffer.
     #[inline]
     pub fn reserve(&mut self, additional: usize) {
+        if additional > self.max_available() {
+            panic!("capacity overflow");
+        }
         let off = self.off as usize;
         if off == MAX_CAP || additional == 0 {
             return;
@@ -214,12 +218,10 @@ impl SharedBytesBuilder {
             // SAFETY: `old_layout` is the layout of the old allocation.
             let mut ptr = unsafe { alloc::alloc::realloc(self.dat, old_layout, new_layout.size()) };
             if ptr.is_null() {
-                #[allow(clippy::unwrap_used)]
-                let layout = core::alloc::Layout::from_size_align(new_len, self.align).unwrap();
                 // SAFETY: the layout must be valid
-                ptr = unsafe { alloc::alloc::alloc(layout) };
+                ptr = unsafe { alloc::alloc::alloc(new_layout) };
                 if ptr.is_null() {
-                    alloc::alloc::handle_alloc_error(layout);
+                    alloc::alloc::handle_alloc_error(new_layout);
                 }
                 // SAFETY: `start_off` is always less than or equal to `len`.
                 let src = unsafe { self.dat.add(start_off) };
@@ -523,7 +525,7 @@ impl SharedBytesBuilder {
     {
         // SAFETY: We are zeroing the uninitialized memory before passing it to the user function.
         unsafe { self.apply_unfilled_uninit_async(|data| {
-            /// SAFETY: temporarily get a mutable reference from the pinned slice to zero it out.
+            // SAFETY: temporarily get a mutable reference from the pinned slice to zero it out.
             let data = core::pin::Pin::get_mut(data);
             // SAFETY: We are zeroing the uninitialized memory before passing it to the user function.
             unsafe { core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len()) };
