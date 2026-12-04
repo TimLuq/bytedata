@@ -185,14 +185,14 @@ impl nom::HexDisplay for crate::ByteQueue<'_> {
         use core::fmt::Write;
         use alloc::string::String;
         assert!(chunk_size != 0, "chunk_size must be non-zero");
-        let len = self.len().saturating_sub(from);
+        let len = self.len();
         if len == 0 {
             return String::new();
         }
         #[allow(clippy::integer_division)]
         let cap = (len << 2_u8) + len + (((len / chunk_size) + 1) << 4_u8);
         let mut st = String::with_capacity(cap);
-        let mut it = self.bytes().skip(from);
+        let mut it = self.bytes();
         let mut hexbuf = String::with_capacity(chunk_size * 3);
         let mut pntbuf = String::with_capacity(chunk_size + 1);
         pntbuf.push('\t');
@@ -304,7 +304,7 @@ impl nom::InputTakeAtPosition for crate::ByteQueue<'_> {
     {
         match self.find_byte(predicate) {
             None => Err(nom::Err::Incomplete(nom::Needed::new(1))),
-            Some(0) => Err(nom::Err::Failure(E::from_error_kind(self.clone(), e))),
+            Some(0) => Err(nom::Err::Error(E::from_error_kind(self.clone(), e))),
             Some(aa) => Ok((self.slice(aa..), self.slice(..aa))),
         }
     }
@@ -337,7 +337,7 @@ impl nom::InputTakeAtPosition for crate::ByteQueue<'_> {
     {
         match self.find_byte(predicate) {
             None => Ok((Self::new(), self.clone())),
-            Some(0) => Err(nom::Err::Failure(E::from_error_kind(self.clone(), e))),
+            Some(0) => Err(nom::Err::Error(E::from_error_kind(self.clone(), e))),
             Some(aa) => Ok((self.slice(aa..), self.slice(..aa))),
         }
     }

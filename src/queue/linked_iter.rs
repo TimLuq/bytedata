@@ -32,7 +32,7 @@ impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
     }
 
     #[inline]
-    const fn item_len(&self) -> usize {
+    pub(super) const fn item_len(&self) -> usize {
         self.count
     }
 }
@@ -45,7 +45,7 @@ impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
     }
 
     #[inline]
-    const fn item_len(&self) -> usize {
+    pub(super) const fn item_len(&self) -> usize {
         self.data.len as usize - self.offset
     }
 }
@@ -87,6 +87,7 @@ impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
             #[cfg(feature = "alloc")]
             if this.chamber.take().is_some() {
                 n -= 1;
+                this.count -= 1;
             }
             while n != 0 {
                 #[cfg(feature = "alloc")]
@@ -116,6 +117,8 @@ impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
                 let skip = if n < max_skip { n } else { max_skip };
                 this.offset += skip;
                 n -= skip;
+                #[cfg(feature = "alloc")]
+                { this.count -= skip; }
             }
         }
 
@@ -215,6 +218,7 @@ impl<'a: 'b, 'b> LinkedIter<'a, 'b> {
 
         #[cfg(feature = "alloc")]
         if let Some(val) = self.chamber.take() {
+            self.count -= 1;
             return Some(val);
         }
 

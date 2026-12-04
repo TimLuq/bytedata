@@ -160,7 +160,7 @@ where
 
     #[cfg(feature = "alloc")]
     if let Some(mut byte) = overflow {
-        let cap = seq.size_hint().unwrap_or(32).saturating_add(18);
+        let cap = seq.size_hint().unwrap_or(32).min(4096).saturating_add(18);
         let mut shared = crate::SharedBytesBuilder::with_capacity(cap);
         shared.extend_from_slice(&chunk);
         chunk.clear();
@@ -252,13 +252,6 @@ impl<'de> serde::de::Visitor<'de> for ByteDataVisitor {
 impl<'de: 'a, 'a> serde::de::Deserialize<'de> for ByteData<'a> {
     #[inline]
     fn deserialize<D: serde::de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[cfg(feature = "alloc")]
-        {
-            deserializer.deserialize_byte_buf(ByteDataVisitor)
-        }
-        #[cfg(not(feature = "alloc"))]
-        {
-            deserializer.deserialize_bytes(ByteDataVisitor)
-        }
+        deserializer.deserialize_bytes(ByteDataVisitor)
     }
 }

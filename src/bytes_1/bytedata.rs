@@ -42,10 +42,10 @@ impl<'a> From<ByteData<'a>> for bytes::Bytes {
                 ret.into()
             }
             #[cfg(feature = "alloc")]
-            crate::bytedata::Kind::External => {
+            crate::bytedata::Kind::ExternalBoxed => {
                 // SAFETY: External kind is already checked
                 let ext =
-                    unsafe { core::mem::transmute::<ByteData<'a>, crate::external::ExtBytes>(dat) };
+                    unsafe { core::mem::transmute::<ByteData<'a>, crate::external::ExtBytesBoxed>(dat) };
                 let ret = ext.with_inner(|tval: &Self, extb: &[u8]| {
                     let start = {
                         let sp: *const u8 = extb.as_ptr();
@@ -57,7 +57,28 @@ impl<'a> From<ByteData<'a>> for bytes::Bytes {
                 if let Some(ret) = ret {
                     return ret;
                 }
-                if ext.len() < 256 {
+                if ext.len() <= 64 {
+                    return Self::copy_from_slice(ext.as_slice());
+                }
+                Self::from_owner(ext)
+            }
+            #[cfg(feature = "alloc")]
+            crate::bytedata::Kind::ExternalInline => {
+                // SAFETY: External kind is already checked
+                let ext =
+                    unsafe { core::mem::transmute::<ByteData<'a>, crate::external::ExtBytesInline>(dat) };
+                let ret = ext.with_inner(|tval: &Self, extb: &[u8]| {
+                    let start = {
+                        let sp: *const u8 = extb.as_ptr();
+                        let tp: *const u8 = tval.as_ptr();
+                        sp as usize - tp as usize
+                    };
+                    tval.slice(start..(start + extb.len()))
+                });
+                if let Some(ret) = ret {
+                    return ret;
+                }
+                if ext.len() <= 64 {
                     return Self::copy_from_slice(ext.as_slice());
                 }
                 Self::from_owner(ext)

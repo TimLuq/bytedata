@@ -1,7 +1,7 @@
-#[cfg(all(not(feature = "bytes_1_safe"), feature = "alloc"))]
+#[cfg(all(not(feature = "bytes_1_safe"), feature = "bytes_1_unsafe", feature = "alloc"))]
 use core::sync::atomic::AtomicPtr;
 
-#[cfg(all(not(feature = "bytes_1_safe"), feature = "alloc"))]
+#[cfg(all(not(feature = "bytes_1_safe"), feature = "bytes_1_unsafe", feature = "alloc"))]
 use ::bytes_1 as bytes;
 
 mod bytedata;

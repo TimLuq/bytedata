@@ -136,6 +136,15 @@ impl<'a> ByteQueue<'a> {
         self.queue.iter()
     }
 
+    /// Iterates over each non-empty chunk in the queue.
+    #[cfg(feature = "alloc")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
+    #[inline]
+    #[must_use]
+    pub const fn chunks_exact(&self, chunk_size: usize) -> super::QueueChunksExact<'a, '_> {
+        super::QueueChunksExact::new(self, chunk_size)
+    }
+
     /// Advance the queue by a certain amount of bytes.
     ///
     /// # Panics
@@ -870,7 +879,13 @@ impl Eq for ByteQueue<'_> {}
 impl core::hash::Hash for ByteQueue<'_> {
     #[inline]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        for chunk in self.chunks() {
+        state.write_usize(self.len());
+        let mut it = self.chunks_exact(64);
+        for chunk in it.by_ref() {
+            state.write(chunk.as_slice());
+        }
+        let chunk = it.remainder();
+        if !chunk.is_empty() {
             state.write(chunk.as_slice());
         }
     }
@@ -1064,7 +1079,7 @@ impl core::fmt::Write for crate::ByteQueue<'_> {
 #[derive(Clone)]
 pub(super) struct QueueCursor<'a, 'b> {
     /// Iterator whose next item is the chunk containing the current position.
-    rest: super::LinkedIter<'a, 'b>,
+    pub(super) rest: super::LinkedIter<'a, 'b>,
     /// Byte offset within the current chunk. Always less than the chunk length unless at the end of the queue.
     offset: usize,
     /// Absolute byte offset within the queue.
@@ -1093,7 +1108,7 @@ impl<'a, 'b> QueueCursor<'a, 'b> {
                 return;
             }
             self.offset -= len;
-            self.rest.next();
+            let _ = self.rest.next();
         }
         // past the end; only reachable when advancing beyond the queue length, which callers avoid
         self.offset = 0;
@@ -1141,7 +1156,7 @@ impl<'a, 'b> QueueCursor<'a, 'b> {
         }
         loop {
             let chunk = &cur.current()?.as_slice()[cur.offset..];
-            let Some(pos) = chunk.iter().position(|bv| *bv == first_byte) else {
+            let Some(pos) = memchr::memchr(first_byte, chunk) else {
                 cur.advance(chunk.len());
                 continue;
             };

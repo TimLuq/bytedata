@@ -3,7 +3,7 @@ use std::io::{BufRead, IoSliceMut, Read, Write};
 use crate::{ByteData, SharedBytes, SharedBytesBuilder};
 
 fn read_until_inner(dd: &[u8], byte: u8, buf: &mut Vec<u8>) -> usize {
-    if let Some(pos) = dd.iter().position(|&x| x == byte) {
+    if let Some(pos) = memchr::memchr(byte, dd) {
         buf.extend_from_slice(&dd[..=pos]);
         return pos + 1;
     }
@@ -172,6 +172,9 @@ impl Write for SharedBytesBuilder {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let len = buf.len();
+        if len == 0 {
+            return Ok(0);
+        }
         let max_available = self.max_available();
         if max_available == 0 {
             return Err(std::io::Error::new(
@@ -225,7 +228,7 @@ impl Write for SharedBytesBuilder {
         if len == 0 {
             return Ok(0);
         }
-        self.reserve(len);
+        self.reserve(len.min(self.max_available()));
         // SAFETY: `apply_unfilled_uninit` requires the caller to ensure the buffer is properly allocated and uninitialized.
         let out_len = unsafe {
             self.apply_unfilled_uninit(|targ| {
@@ -386,14 +389,26 @@ impl BufRead for crate::ByteQueue<'_> {
 impl Write for crate::ByteQueue<'_> {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let len = buf.len();
-        if len <= crate::ByteChunk::LEN {
-            self.push_back(ByteData::from_chunk_slice(buf));
-            return Ok(len);
+        fn v_inner(slf: &mut crate::ByteQueue<'_>, mut buf: &[u8]) -> usize {
+            let mut written = 0_usize;
+            while !buf.is_empty() {
+                let len = buf.len();
+                if len <= crate::ByteChunk::LEN {
+                    slf.push_back(ByteData::from_chunk_slice(buf));
+                    return len + written;
+                }
+                let siz = core::cmp::min(len, 0x0003_FF80);
+                let chunk = ByteData::from_shared(buf[..siz].into());
+                slf.push_back(chunk);
+                buf = &buf[siz..];
+                written += siz;
+            }
+            written
         }
-        let buf = ByteData::from_shared(buf.into());
-        self.push_back(buf);
-        Ok(len)
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        Ok(v_inner(self, buf))
     }
 
     #[inline]
@@ -403,9 +418,55 @@ impl Write for crate::ByteQueue<'_> {
 
     #[inline]
     fn write_vectored(&mut self, bufs: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
-        let mut shared = crate::SharedBytesBuilder::new();
-        let res = Write::write_vectored(&mut shared, bufs)?;
-        self.push_back(shared.build());
-        Ok(res)
+        #[allow(clippy::elidable_lifetime_names)]
+        fn wv_inner(slf: &mut crate::ByteQueue<'_>, mut bufs: &[std::io::IoSlice<'_>], mut len: usize) -> usize {
+            let mut written = 0_usize;
+            let mut offset = 0_usize;
+            while len != 0 {
+                if len <= crate::ByteChunk::LEN {
+                    let mut single_buf = crate::ByteChunk::default();
+                    for buf in bufs {
+                        for &by in &buf[offset..] {
+                            _ = single_buf.push(by);
+                        }
+                        offset = 0;
+                    }
+                    slf.push_back(single_buf);
+                    return len + written;
+                }
+                
+                let mut siz = core::cmp::min(len, 0x0003_FF80);
+                let mut builder = crate::SharedBytesBuilder::with_capacity(siz);
+                let mut consumed_chunks = 0;
+                for buf in bufs {
+                    let slic = &buf[offset..];
+                    if slic.len() <= siz {
+                        builder.extend_from_slice(slic);
+                        offset = 0;
+                        siz -= slic.len();
+                        consumed_chunks += 1;
+                        continue;
+                    }
+                    let slic = &slic[..siz];
+                    builder.extend_from_slice(slic);
+                    offset += siz;
+                    break;
+                }
+                let builder = builder.build();
+                len -= builder.len();
+                written += builder.len();
+                slf.push_back(builder);
+                bufs = &bufs[consumed_chunks..];
+            }
+            written
+        }
+        let mut len = 0_usize;
+        for buf in bufs {
+            len = len.saturating_add(buf.len());
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        Ok(wv_inner(self, bufs, len))
     }
 }

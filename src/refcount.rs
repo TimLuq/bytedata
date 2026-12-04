@@ -16,10 +16,10 @@ impl RefCount {
     #[must_use]
     #[inline]
     pub(super) fn increment(&self) -> bool {
-        if self.count.fetch_add(1, core::sync::atomic::Ordering::SeqCst) & 0x8000_0000 == 0 {
+        if self.count.fetch_add(1, core::sync::atomic::Ordering::Relaxed) & 0x8000_0000 == 0 {
             true
         } else {
-            self.count.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+            self.count.fetch_sub(1, core::sync::atomic::Ordering::Release);
             false
         }
     }
@@ -29,7 +29,12 @@ impl RefCount {
     #[must_use]
     #[inline]
     pub(super) fn decrement(&self) -> bool {
-        self.count.fetch_sub(1, core::sync::atomic::Ordering::SeqCst) == 1
+        if self.count.fetch_sub(1, core::sync::atomic::Ordering::Release) == 1 {
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns the current reference count.

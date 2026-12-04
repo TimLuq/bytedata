@@ -1,7 +1,8 @@
 use crate::{SharedBytes, SharedBytesMeta};
 
 pub(super) const MAX_CAP: usize = if isize::BITS <= 32 {
-    isize::MAX as usize
+    // leave room for rounding up to the maximum alignment (512) so `Layout` is always valid
+    isize::MAX as usize - 511
 } else {
     0xFFFF_FFFF
 };
@@ -171,11 +172,16 @@ impl SharedBytesBuilder {
     }
 
     /// Reserves capacity for at least `additional` more bytes to be written to the buffer.
+    /// 
+    /// # Panics
+    ///
+    /// Panics if `additional` exceeds the maximum available capacity.
     #[inline]
     pub fn reserve(&mut self, additional: usize) {
-        if additional > self.max_available() {
-            panic!("capacity overflow");
-        }
+        assert!(
+            additional <= self.max_available(),
+            "capacity overflow"
+        );
         let off = self.off as usize;
         if off == MAX_CAP || additional == 0 {
             return;
@@ -433,7 +439,7 @@ impl SharedBytesBuilder {
 
     /// Returns the bytes as a mut slice.
     #[inline]
-    pub fn as_slice_mut(&mut self) -> &mut [u8] {
+    pub const fn as_slice_mut(&mut self) -> &mut [u8] {
         if self.len == 0 {
             return &mut [];
         }
@@ -476,7 +482,7 @@ impl SharedBytesBuilder {
     /// 
     /// # Safety
     ///
-    /// The caller must ensure that the function does not read uninitialized memory, write beyond the reserved capacity, or return a length greater than written.
+    /// The caller must ensure that the function does not read uninitialized memory, write beyond the reserved capacity, or return a length greater than written to.
     #[inline]
     pub unsafe fn apply_unfilled_uninit<R, F>(&mut self, fun: F) -> R
     where
@@ -665,10 +671,7 @@ impl core::iter::Extend<u8> for SharedBytesBuilder {
     #[inline]
     fn extend<I: IntoIterator<Item = u8>>(&mut self, iter: I) {
         let iter = iter.into_iter();
-        let siz = match iter.size_hint() {
-            (min, Some(siz)) => min + (siz.saturating_sub(min) >> 2_u8),
-            (siz, None) => siz,
-        };
+        let siz = iter.size_hint().0;
         self.reserve(siz);
         let mut count = 0;
         let mut buff = [0_u8; 64];
@@ -690,10 +693,7 @@ impl<'a> core::iter::Extend<&'a u8> for SharedBytesBuilder {
     #[inline]
     fn extend<I: IntoIterator<Item = &'a u8>>(&mut self, iter: I) {
         let iter = iter.into_iter();
-        let siz = match iter.size_hint() {
-            (min, Some(siz)) => min + (siz.saturating_sub(min) >> 2_u8),
-            (siz, None) => siz,
-        };
+        let siz = iter.size_hint().0;
         self.reserve(siz);
         let mut count = 0;
         let mut buff = [0_u8; 64];

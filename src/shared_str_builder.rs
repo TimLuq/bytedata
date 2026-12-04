@@ -153,7 +153,7 @@ impl SharedStrBuilder {
     where
         F: FnOnce(&mut [core::mem::MaybeUninit<u8>]) -> (R, usize),
     {
-        self.inner.apply_unfilled_uninit(fun)
+        unsafe { self.inner.apply_unfilled_uninit(fun) }
     }
 
     /// Apply a function to the unused reserved bytes in an async context.
@@ -168,12 +168,12 @@ impl SharedStrBuilder {
     ///
     /// The caller must ensure that the function does not write invalid utf-8 data into the reserved bytes up to the returned length.
     #[inline]
-    pub async unsafe fn apply_unfilled_async<'l, R, Fut, Fun>(&'l mut self, fun: Fun) -> R
+    pub async unsafe fn apply_unfilled_uninit_async<'l, R, Fut, Fun>(&'l mut self, fun: Fun) -> R
     where
         Fut: core::future::Future<Output = (R, usize)> + Send + 'l,
         Fun: (FnOnce(core::pin::Pin<&'l mut [core::mem::MaybeUninit<u8>]>) -> Fut) + Send + 'l,
     {
-        self.inner.apply_unfilled_uninit_async(fun).await
+        unsafe { self.inner.apply_unfilled_uninit_async(fun) }.await
     }
 }
 

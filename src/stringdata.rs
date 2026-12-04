@@ -57,7 +57,7 @@ impl<'a> StringData<'a> {
     pub fn from_concat(dat: &[&'a str]) -> Self {
         fn from_concat_inner<'a>(dat: &[&'a str]) -> StringData<'a> {
             let mut len = 0_u64;
-            for xv in dat.iter() {
+            for xv in dat {
                 len = len.saturating_add(xv.len() as u64);
             }
             let mut buf = crate::SharedStrBuilder::new();
@@ -399,9 +399,8 @@ impl<'a> StringData<'a> {
     /// Returns the input if the `needle` is not found.
     #[inline]
     pub fn split_once_on(self, needle: &str) -> Result<(Self, Self), Self> {
-        let aa = match crate::const_split_once_bytes(self.as_bytes(), needle.as_bytes()) {
-            Some((aa, _)) => aa.len(),
-            None => return Err(self),
+        let Some(aa) = crate::find_bytes(self.as_bytes(), needle.as_bytes()) else {
+            return Err(self);
         };
         Ok(self.split_at(aa))
     }

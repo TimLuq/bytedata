@@ -245,6 +245,13 @@ impl<'a> StringQueue<'a> {
         super::char_iter::CharIndices::new(self)
     }
 
+    /// Iterates over each character in the queue.
+    #[inline]
+    #[must_use]
+    pub fn into_chars_indices(self) -> super::OwnedCharIndices<'a> {
+        super::char_iter::OwnedCharIndices::new(self)
+    }
+
     /// Iterates over each character in the queue. Alias for `chars_indices`. Use `chars_indices` instead.
     #[inline]
     #[must_use]
@@ -440,7 +447,7 @@ impl<'a> StringQueue<'a> {
     #[inline]
     #[must_use]
     pub fn take_line(&mut self) -> Self {
-        let Some(position) = self.find_char(|ch| ch == '\n') else {
+        let Some(position) = self.as_bytequeue().find_byte(|ch| ch == b'\n') else {
             return core::mem::replace(self, Self::new());
         };
         let mut ret = self.queue.split_off(position + 1);
@@ -930,6 +937,21 @@ impl<'a> TryFrom<&crate::ByteQueue<'a>> for crate::StringQueue<'a> {
                 }
             }
         }
+    }
+}
+
+impl core::hash::Hash for StringQueue<'_> {
+    #[inline]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        let mut it = self.as_bytequeue().chunks_exact(64);
+        for chunk in it.by_ref() {
+            state.write(chunk.as_slice());
+        }
+        let remainder = it.remainder();
+        if !remainder.is_empty() {
+            state.write(remainder.as_slice());
+        }
+        state.write_u8(0xFF);
     }
 }
 

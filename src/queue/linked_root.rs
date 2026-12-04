@@ -147,7 +147,7 @@ impl<'a> LinkedRoot<'a> {
         if let Some(last) = unsafe { self.last.as_mut() } {
             last.next = node;
             // SAFETY: the pointer is a valid and non-null pointer to a boxed `LinkedNodeLeaf`.
-            unsafe { &mut *node }.prev = last;
+            unsafe { &mut *node }.prev = self.last;
             self.last = node;
             return;
         }
@@ -163,7 +163,7 @@ impl<'a> LinkedRoot<'a> {
         if let Some(first) = unsafe { self.first.as_mut() } {
             first.prev = node;
             // SAFETY: the pointer is a valid and non-null pointer to a boxed `LinkedNodeLeaf`.
-            unsafe { &mut *node }.next = first;
+            unsafe { &mut *node }.next = self.first;
             self.first = node;
             return;
         }
@@ -187,7 +187,7 @@ impl<'a> LinkedRoot<'a> {
             // SAFETY: if the pointer is non-null it points to a valid `LinkedNodeLeaf`.
             if let Some(prev) = unsafe { last.prev.as_mut() } {
                 prev.next = core::ptr::null_mut();
-                self.last = prev;
+                self.last = last.prev;
                 // SAFETY: the pointer is a valid and non-null pointer to a boxed `LinkedNodeLeaf`.
                 core::mem::drop(unsafe { alloc::boxed::Box::from_raw(last) });
             }
@@ -214,7 +214,7 @@ impl<'a> LinkedRoot<'a> {
             // SAFETY: if the pointer is non-null it points to a valid `LinkedNodeLeaf`.
             if let Some(next) = unsafe { first.next.as_mut() } {
                 next.prev = core::ptr::null_mut();
-                self.first = next;
+                self.first = first.next;
                 // SAFETY: the pointer is a valid and non-null pointer to a boxed `LinkedNodeLeaf`.
                 core::mem::drop(unsafe { alloc::boxed::Box::from_raw(first) });
             }
@@ -296,8 +296,8 @@ impl<'a> LinkedRoot<'a> {
         if let Some(last) = unsafe { self.last.as_mut() } {
             // SAFETY: if the pointer is non-null it points to a valid `LinkedNodeLeaf`.
             if let Some(first) = unsafe { other.first.as_mut() } {
-                last.next = first;
-                first.prev = last;
+                last.next = other.first;
+                first.prev = self.last;
                 self.last = other.last;
             } else {
                 unreachable!("invalid state at append");
@@ -316,7 +316,7 @@ impl<'a> LinkedRoot<'a> {
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     pub(super) fn make_shared(&mut self) {
         if !self.chamber.is_empty() {
-            self.chamber.make_shared();
+            self.chamber.make_shared(false);
         }
         let mut node = self.first;
         // SAFETY: if the pointer is non-null, it is a valid pointer to a `LinkedNodeLeaf`.

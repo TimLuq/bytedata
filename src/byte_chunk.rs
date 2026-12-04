@@ -137,8 +137,8 @@ impl ByteChunk {
         }
         let len = len as usize;
         // SAFETY: `start` and `end` are within bounds.
-        let sorc = unsafe { self.data.as_ptr().add(start) };
         let dest = self.data.as_mut_ptr();
+        let sorc = unsafe { dest.add(start) }.cast_const();
         // SAFETY: `sorc` and `dest` are valid pointers. They may however overlap for `len` bytes.
         unsafe { core::ptr::copy(sorc, dest, len) };
     }

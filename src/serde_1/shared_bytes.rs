@@ -53,7 +53,7 @@ where
         return Ok(SharedBytes::default());
     };
     let mut chunk = crate::ByteChunk::default();
-    let cap = seq.size_hint().unwrap_or(32).saturating_add(2);
+    let cap = seq.size_hint().unwrap_or(32).min(4096).saturating_add(2);
     let mut shared = crate::SharedBytesBuilder::with_capacity(cap);
     loop {
         if !chunk.push(byte) {

@@ -72,19 +72,27 @@ impl core::fmt::Display for ByteStringRender<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        for &by in self.0 {
+        let mut slic = self.0;
+        while !slic.is_empty() {
+            let safe = slic.iter().position(|b| *b != b'\\' || *b != b'"' || !(32..127).contains(b)).unwrap_or(slic.len());
+            if safe != 0 {
+                let (printable, rest) = slic.split_at(safe);
+                // SAFETY: `printable` contains only ASCII-7 printable characters, so it is valid UTF-8.
+                let dat = unsafe { core::str::from_utf8_unchecked(printable) };
+                f.write_str(dat)?;
+                slic = rest;
+                continue;
+            }
+            #[allow(clippy::unwrap_used)]
+            let (by, rest) = slic.split_first().unwrap();
+            let by = *by;
+            slic = rest;
             match by {
                 b'\\' => f.write_str("\\\\")?,
                 b'"' => f.write_str("\\\"")?,
                 b'\n' => f.write_str("\\n")?,
                 b'\r' => f.write_str("\\r")?,
                 b'\t' => f.write_str("\\t")?,
-                by if (32..127).contains(&by) => {
-                    let by = [by];
-                    // SAFETY: `by` is ASCII-7.
-                    let dat = unsafe { core::str::from_utf8_unchecked(&by) };
-                    f.write_str(dat)?;
-                }
                 by => f.write_fmt(format_args!("\\x{by:02x}"))?,
             }
         }

@@ -44,11 +44,16 @@ impl<'a> Iterator for SplitOn<'a, '_> {
             self.done = true;
             return Some(cursor.rest_queue());
         }
-        let offset = if self.first || !matches!(self.mode, crate::NeedleSplitMode::KeepStart) { 0 } else { self.needle.len() };
+        let offset = if self.first || !matches!(self.mode, crate::NeedleSplitMode::KeepStart) {
+            0
+        } else {
+            self.needle.len()
+        };
         let Some(found) = cursor.find(self.needle, offset) else {
             self.done = true;
             return Some(cursor.rest_queue());
         };
+        // `found` was searched from `cursor` advanced by `offset`, so `found.abs` already includes it
         let mut len = found.abs - cursor.abs;
         if matches!(self.mode, crate::NeedleSplitMode::KeepEnd) {
             len += self.needle.len();
@@ -59,6 +64,9 @@ impl<'a> Iterator for SplitOn<'a, '_> {
         }
         if self.max != 0 {
             self.max -= 1;
+        }
+        if matches!(self.mode, crate::NeedleSplitMode::KeepEnd) && cursor.rest.item_len() == 0 {
+            self.done = true;
         }
         self.first = false;
         Some(item)

@@ -193,7 +193,7 @@ impl<'de: 'a, 'a> serde::de::Deserialize<'de> for StringData<'a> {
     fn deserialize<D: serde::de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[cfg(feature = "alloc")]
         {
-            deserializer.deserialize_string(StringDataVisitor)
+            deserializer.deserialize_str(StringDataVisitor)
         }
         #[cfg(not(feature = "alloc"))]
         {

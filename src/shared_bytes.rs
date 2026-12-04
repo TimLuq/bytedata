@@ -100,6 +100,15 @@ impl SharedBytes {
         self.dat_addr.to_le() as usize as *const u8
     }
 
+    #[inline]
+    #[must_use]
+    pub(crate) const fn meta(&self) -> Option<&SharedBytesMeta> {
+        let dat = self.dat();
+        // SAFETY: `dat` is a valid pointer to the start of the allocation.
+        #[allow(clippy::cast_ptr_alignment)]
+        unsafe { dat.cast::<SharedBytesMeta>().as_ref() }
+    }
+
     /// Creates a `SharedBytes` from a slice of bytes.
     #[inline]
     #[must_use]
@@ -477,8 +486,7 @@ impl Clone for SharedBytes {
 impl Drop for SharedBytes {
     #[inline]
     fn drop(&mut self) {
-        fn drop_dat(dat: &u8) {
-            let dat = dat as *const u8;
+        fn drop_dat(dat: *const u8) {
             #[allow(clippy::cast_ptr_alignment)]
             // SAFETY: `dat` should point to a `SharedBytesMeta`.
             let meta = unsafe { &*dat.cast::<SharedBytesMeta>() };
@@ -495,10 +503,9 @@ impl Drop for SharedBytes {
             }
         }
         let dat = self.dat();
-        // SAFETY: `dat` is a valid pointer.
-        let Some(dat) = (unsafe { dat.as_ref() }) else {
+        if dat.is_null() {
             return;
-        };
+        }
         drop_dat(dat);
         self.dat_addr = 0;
     }
@@ -615,7 +622,7 @@ impl From<SharedBytes> for SharedBytesBuilder {
                 dat: dataptr,
             }
         } else {
-            let mut ret = Self::with_aligned_capacity(align, dat.len());
+            let mut ret = Self::with_aligned_capacity(dat.len(), align);
             ret.extend_from_slice(dat.as_slice());
             ret
         }

@@ -119,7 +119,7 @@ impl<'a> LinkedNodeData<'a> {
         for _ in 0..self.len {
             // SAFETY: `b` is a valid index so we must drop it
             let ptr = unsafe { &mut *self.data[beg].as_mut_ptr() };
-            ptr.make_shared();
+            ptr.make_shared(false);
             beg = (beg + 1) % NODE_SIZE;
         }
     }
