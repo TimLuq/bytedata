@@ -65,7 +65,7 @@ impl<'b> nom::Compare<&'b [u8]> for crate::ByteQueue<'_> {
             let (a, rest2) = rest.split_at(s.len().min(rest.len()));
             rest = rest2;
             match nom::Compare::compare(&s.as_slice(), a) {
-                nom::CompareResult::Ok => continue,
+                nom::CompareResult::Ok => (),
                 nom::CompareResult::Error => return nom::CompareResult::Error,
                 nom::CompareResult::Incomplete => return nom::CompareResult::Incomplete,
             }
@@ -85,7 +85,7 @@ impl<'b> nom::Compare<&'b [u8]> for crate::ByteQueue<'_> {
             let (a, rest2) = rest.split_at(s.len().min(rest.len()));
             rest = rest2;
             match nom::Compare::compare_no_case(&s.as_slice(), a) {
-                nom::CompareResult::Ok => continue,
+                nom::CompareResult::Ok => (),
                 nom::CompareResult::Error => return nom::CompareResult::Error,
                 nom::CompareResult::Incomplete => return nom::CompareResult::Incomplete,
             }
@@ -181,43 +181,13 @@ impl nom::HexDisplay for crate::ByteQueue<'_> {
 
     #[track_caller]
     #[inline]
-    fn to_hex_from(&self, chunk_size: usize, mut from: usize) -> alloc::string::String {
-        use core::fmt::Write;
-        use alloc::string::String;
-        assert!(chunk_size != 0, "chunk_size must be non-zero");
-        let len = self.len();
-        if len == 0 {
-            return String::new();
+    fn to_hex_from(&self, chunk_size: usize, from: usize) -> alloc::string::String {
+        // a hex dump is a debugging aid, so copying to a contiguous buffer is fine and guarantees identical output to nom's
+        let mut bytes = alloc::vec::Vec::<u8>::with_capacity(self.len());
+        for bd in self.chunks() {
+            bytes.extend_from_slice(bd);
         }
-        #[allow(clippy::integer_division)]
-        let cap = (len << 2_u8) + len + (((len / chunk_size) + 1) << 4_u8);
-        let mut st = String::with_capacity(cap);
-        let mut it = self.bytes();
-        let mut hexbuf = String::with_capacity(chunk_size * 3);
-        let mut pntbuf = String::with_capacity(chunk_size + 1);
-        pntbuf.push('\t');
-        while it.size_hint().0 > 0 {
-            hexbuf.clear();
-            pntbuf.truncate(1);
-            write!(st, "{from:08x}\t").unwrap();
-            from += chunk_size;
-            for _ in 0..chunk_size {
-                if let Some(byte) = it.next() {
-                    write!(hexbuf, "{byte:02x} ").unwrap();
-                    if (32..=126).contains(&byte) {
-                        pntbuf.push(byte as char);
-                    } else {
-                        pntbuf.push('.');
-                    }
-                } else {
-                    hexbuf.push_str("   "); // 3 spaces for missing byte
-                }
-            }
-            st.push_str(hexbuf.as_str());
-            st.push_str(pntbuf.as_str());
-            st.push('\n');
-        }
-        st
+        nom::HexDisplay::to_hex_from(bytes.as_slice(), chunk_size, from)
     }
 }
 

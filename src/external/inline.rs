@@ -1,13 +1,9 @@
 use super::{KIND_EXT_BYTES_INLINE, ExtBytesWrapper, common::drop_ref};
 
-#[cfg(target_endian = "little")]
+/// `off` is stored little-endian on every target, so the first byte in memory (which `ByteData::kind` reads)
+/// holds the kind tag in its low nibble; the upper 28 bits hold the offset.
 const fn check_tag(off: u32) -> bool {
-    (off & 0xF) == KIND_EXT_BYTES_INLINE as u32
-}
-
-#[cfg(not(target_endian = "little"))]
-fn check_tag(off: u32) -> bool {
-    (off >> 28) == KIND_EXT_BYTES_INLINE as u32
+    (u32::from_le(off) & 0xF) == KIND_EXT_BYTES_INLINE as u32
 }
 
 /// Similarly to `SharedBytes`, an optimized representation of external byte data less than 4G in total size.
@@ -29,36 +25,20 @@ impl ExtBytesInline {
 
     #[inline]
     pub(super) const unsafe fn new(dat: core::ptr::NonNull<ExtBytesWrapper>, len: u32) -> Self {
-        #[cfg(target_endian = "little")]
-        let off = KIND_EXT_BYTES_INLINE as u32;
-        #[cfg(not(target_endian = "little"))]
-        let off = (KIND_EXT_BYTES_INLINE as u32) << 28;
         Self {
-            // SAFETY: `dat` is a valid pointer to `ExtBytesWrapper` based on the param, and `encode_addr` produces a valid `TaggedAddr` pointer.
             dat: dat.as_ptr(),
             len,
-            off,
+            off: (KIND_EXT_BYTES_INLINE as u32).to_le(),
         }
     }
-    #[cfg(target_endian = "little")]
     #[inline]
     const fn offset(&self) -> u32 {
-        self.off >> 4
+        u32::from_le(self.off) >> 4
     }
-    #[cfg(not(target_endian = "little"))]
-    #[inline]
-    const fn offset(&self) -> u32 {
-        self.off & Self::MAX_INLINE_LEN
-    }
-    #[cfg(target_endian = "little")]
     #[inline]
     const fn offset_add(&mut self, add: u32) {
-        self.off += add << 4_u8;
-    }
-    #[cfg(not(target_endian = "little"))]
-    #[inline]
-    const fn offset_add(&mut self, add: u32) {
-        self.off += add;
+        debug_assert!(add <= Self::MAX_INLINE_LEN, "offset overflow in ExtBytesInline");
+        self.off = (u32::from_le(self.off) + (add << 4_u8)).to_le();
     }
     #[inline]
     pub(crate) const fn len(&self) -> u32 {
@@ -110,7 +90,6 @@ impl ExtBytesInline {
         let t_val = unsafe { header.cast::<u8>().add(offset) };
         // SAFETY: `t_val` should now be cast to `*const T`.
         let t_val = unsafe { &*t_val.cast::<T>() };
-        // SAFETY: `self.as_slice()` is a valid pointer to the slice start.
         Some(fun(t_val, self.as_slice()))
     }
 
@@ -251,7 +230,7 @@ impl Clone for ExtBytesInline {
         if !header
             .ref_count
             .increment() {
-            panic!("ExtBytesBoxed::clone: reference count overflow");
+            panic!("ExtBytesInline::clone: reference count overflow");
         }
 
         Self {
@@ -278,14 +257,8 @@ impl Drop for ExtBytesInline {
         unsafe { drop_ref(header) }
         self.dat = core::ptr::null();
         self.len = 0;
-        #[cfg(target_endian = "little")]
-        {
-            self.off &= 0xF;
-        }
-        #[cfg(not(target_endian = "little"))]
-        {
-            self.off &= 0xF000_0000;
-        }
+        // keep only the tag
+        self.off = u32::from(KIND_EXT_BYTES_INLINE).to_le();
     }
 }
 

@@ -4,13 +4,13 @@ impl<'b> nom::Compare<crate::ByteData<'b>> for crate::StringQueue<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare(&self, t: crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare(self.as_bytequeue(), t.as_slice())
+        nom::Compare::compare(self, t.as_slice())
     }
 
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare_no_case(&self, t: crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare_no_case(self.as_bytequeue(), t.as_slice())
+        nom::Compare::compare_no_case(self, t.as_slice())
     }
 }
 
@@ -18,13 +18,13 @@ impl<'b: 'c, 'c> nom::Compare<&'c crate::ByteData<'b>> for crate::StringQueue<'_
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare(&self, t: &'c crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare(self.as_bytequeue(), t.as_slice())
+        nom::Compare::compare(self, t.as_slice())
     }
 
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare_no_case(&self, t: &'c crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare_no_case(self.as_bytequeue(), t.as_slice())
+        nom::Compare::compare_no_case(self, t.as_slice())
     }
 }
 
@@ -60,12 +60,19 @@ impl<'b> nom::Compare<&'b [u8]> for crate::StringQueue<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare(&self, t: &'b [u8]) -> nom::CompareResult {
+        // a match of a non-UTF-8 needle would end (or start) inside a char, and nom would then slice there
+        if core::str::from_utf8(t).is_err() {
+            return nom::CompareResult::Error;
+        }
         nom::Compare::compare(self.as_bytequeue(), t)
     }
 
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare_no_case(&self, t: &'b [u8]) -> nom::CompareResult {
+        if core::str::from_utf8(t).is_err() {
+            return nom::CompareResult::Error;
+        }
         nom::Compare::compare_no_case(self.as_bytequeue(), t)
     }
 }
@@ -74,7 +81,7 @@ impl<'b> nom::Compare<&'b str> for crate::StringQueue<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare(&self, t: &'b str) -> nom::CompareResult {
-        nom::Compare::compare(self, t.as_bytes())
+        nom::Compare::compare(self.as_bytequeue(), t.as_bytes())
     }
 
     #[inline]
@@ -115,6 +122,8 @@ impl<'b: 'c, 'c> nom::FindSubstring<&'c crate::StringData<'b>> for crate::String
 impl<'b> nom::FindSubstring<&'b [u8]> for crate::StringQueue<'_> {
     #[inline]
     fn find_substring(&self, substr: &'b [u8]) -> Option<usize> {
+        // a valid UTF-8 needle can only match on char boundaries; an invalid one can never match on both
+        core::str::from_utf8(substr).ok()?;
         self.as_bytequeue().find_slice(substr)
     }
 }

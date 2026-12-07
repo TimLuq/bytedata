@@ -110,7 +110,7 @@
     missing_abi,
     missing_docs,
     missing_copy_implementations,
-    missing_crate_level_docs,
+    rustdoc::missing_crate_level_docs,
     missing_debug_implementations,
     missing_unsafe_on_extern
 )]

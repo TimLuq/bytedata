@@ -5,9 +5,9 @@ use super::ExtBytesWrapper;
 /// # Safety
 /// 
 /// `header` must be a valid pointer to an `ExtBytesWrapper`.
-pub(super) unsafe fn drop_ref(header: *const ExtBytesWrapper) {
+pub(super) unsafe fn drop_ref(header_ptr: *const ExtBytesWrapper) {
     // SAFETY: `header` must be a valid pointer to an `ExtBytesWrapper`.
-    let Some(header) = (unsafe { header.as_ref() }) else {
+    let Some(header) = (unsafe { header_ptr.as_ref() }) else {
         return;
     };
     let ref_count = header
@@ -24,8 +24,8 @@ pub(super) unsafe fn drop_ref(header: *const ExtBytesWrapper) {
     let drop = header.drop;
     
     // last reference, need to clean up the data and deallocate
-    let header: *const ExtBytesWrapper = header;
-    let header = header.cast::<u8>().cast_mut();
+    #[allow(clippy::shadow_unrelated)]
+    let header = header_ptr.cast::<u8>().cast_mut();
 
     if let Some(drop) = drop {
         let mut offset = core::mem::size_of::<ExtBytesWrapper>();

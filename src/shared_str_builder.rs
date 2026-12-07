@@ -28,6 +28,8 @@ impl SharedStrBuilder {
     }
 
     /// Returns the maximum number of additional bytes that can be written to the buffer.
+    #[inline]
+    #[must_use]
     pub const fn max_available(&self) -> usize {
         self.inner.max_available()
     }
@@ -147,12 +149,14 @@ impl SharedStrBuilder {
     /// 
     /// # Safety
     ///
-    /// The caller must ensure that the function does not write invalid utf-8 data into the reserved bytes up to the returned length.
+    /// The caller must ensure that the function initializes every byte up to the returned length, that those bytes form valid UTF-8,
+    /// and that it does not read uninitialized memory.
     #[inline]
     pub unsafe fn apply_unfilled_uninit<R, F>(&mut self, fun: F) -> R
     where
         F: FnOnce(&mut [core::mem::MaybeUninit<u8>]) -> (R, usize),
     {
+        // SAFETY: the caller must ensure that the function initializes every byte up to the returned length and that those bytes form valid UTF-8.
         unsafe { self.inner.apply_unfilled_uninit(fun) }
     }
 
@@ -166,13 +170,15 @@ impl SharedStrBuilder {
     /// 
     /// # Safety
     ///
-    /// The caller must ensure that the function does not write invalid utf-8 data into the reserved bytes up to the returned length.
+    /// The caller must ensure that the function initializes every byte up to the returned length, that those bytes form valid UTF-8,
+    /// and that it does not read uninitialized memory.
     #[inline]
     pub async unsafe fn apply_unfilled_uninit_async<'l, R, Fut, Fun>(&'l mut self, fun: Fun) -> R
     where
         Fut: core::future::Future<Output = (R, usize)> + Send + 'l,
         Fun: (FnOnce(core::pin::Pin<&'l mut [core::mem::MaybeUninit<u8>]>) -> Fut) + Send + 'l,
     {
+        // SAFETY: the caller must ensure that the function initializes every byte up to the returned length and that those bytes form valid UTF-8.
         unsafe { self.inner.apply_unfilled_uninit_async(fun) }.await
     }
 }

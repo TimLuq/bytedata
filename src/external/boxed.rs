@@ -28,10 +28,23 @@ impl ExtBytesRef {
     }
 }
 
+/// A union enforcing the layout of the external boxed byte data.
+/// `data` is always a valid pointer to an `ExtBytesRef` or null.
 #[repr(C)]
 union ExtBytesData {
     data: *mut ExtBytesRef,
     _placeholder: u64,
+}
+// SAFETY: `ExtBytesData` contains a reference counted raw pointer to the heap
+unsafe impl Send for ExtBytesData {}
+// SAFETY: `ExtBytesData` contains a reference counted raw pointer to the heap
+unsafe impl Sync for ExtBytesData {}
+impl ExtBytesData {
+    #[inline(always)]
+    const fn data(&self) -> *mut ExtBytesRef {
+        // SAFETY: `data` is always a valid pointer to an `ExtBytesRef` or null.
+        unsafe { self.data }
+    }
 }
 
 #[repr(C)]
@@ -39,11 +52,6 @@ pub(crate) struct ExtBytesBoxed {
     magic: [u8; 8],
     data: ExtBytesData,
 }
-
-// SAFETY: `ExtBytesBoxed` is a transparent wrapper around an owned box to `ExtBytesRef`.
-unsafe impl Send for ExtBytesBoxed {}
-// SAFETY: `ExtBytesBoxed` is a transparent wrapper around an owned box to `ExtBytesRef`.
-unsafe impl Sync for ExtBytesBoxed {}
 
 impl ExtBytesBoxed {
     const MAGIC: [u8; 8] = [KIND_EXT_BYTES_BOXED, 0, 0, 0, 0, 0, 0, 0];
@@ -54,20 +62,20 @@ impl ExtBytesBoxed {
     }
     #[inline(always)]
     const fn data(&self) -> *const ExtBytesRef {
-        unsafe { self.data.data }
+        self.data.data()
     }
     #[inline(always)]
     const unsafe fn data_ref(&self) -> &ExtBytesRef {
-        unsafe { &*self.data.data }
+        // SAFETY: `data` is reference counted and always a valid pointer to `ExtBytesRef`.
+        unsafe { &*self.data.data() }
     }
     #[inline(always)]
     const unsafe fn data_mut(&mut self) -> *mut ExtBytesRef {
-        unsafe { self.data.data }
+        self.data.data()
     }
     #[inline(always)]
     const fn is_null(&self) -> bool {
-        // SAFETY: `data` is a valid pointer to `ExtBytesRef`.
-        unsafe { self.data.data }.is_null()
+        self.data.data().is_null()
     }
 
     #[inline]
@@ -296,6 +304,7 @@ impl Clone for ExtBytesBoxed {
 
         // SAFETY: `ext_ref.data` is a valid pointer to a `ExtBytesWrapper`.
         let header = unsafe { &*(ext_ref.data) };
+        #[allow(clippy::panic)]
         if !header
             .ref_count
             .increment() {

@@ -430,7 +430,7 @@ impl<'a> ByteData<'a> {
     pub fn from_concat(dat: &[&'a [u8]]) -> Self {
         fn from_concat_inner<'a>(dat: &[&'a [u8]]) -> ByteData<'a> {
             let mut len = 0_u64;
-            for xv in dat.iter() {
+            for xv in dat {
                 len = len.saturating_add(xv.len() as u64);
             }
             let mut buf = crate::SharedBytesBuilder::new();
@@ -441,6 +441,7 @@ impl<'a> ByteData<'a> {
             #[allow(clippy::cast_possible_truncation)]
             let len = len as usize;
             if len <= crate::ByteChunk::LEN {
+                #[allow(clippy::shadow_unrelated)]
                 let mut buf = [0_u8; crate::ByteChunk::LEN];
                 let mut at = 0;
                 for x in dat {
@@ -983,7 +984,9 @@ impl<'a> ByteData<'a> {
                 if shared.len() <= crate::byte_chunk::ByteChunk::LEN {
                     let res = ByteData::from_chunk_slice(shared.as_slice());
                     // SAFETY: the Shared state is owned, so it can be safely dropped.
-                    unsafe { core::mem::ManuallyDrop::drop(&mut self.shared) };
+                    let shared_d = unsafe { &mut self.shared };
+                    // SAFETY: the Shared state is owned, so it can be safely dropped.
+                    unsafe { core::mem::ManuallyDrop::drop(shared_d) };
                     core::mem::forget(self);
                     return res;
                 }
@@ -997,7 +1000,9 @@ impl<'a> ByteData<'a> {
                 if external.len() <= crate::byte_chunk::ByteChunk::LEN {
                     let res = ByteData::from_chunk_slice(external.as_slice());
                     // SAFETY: the External state is owned, so it can be safely dropped.
-                    unsafe { core::mem::ManuallyDrop::drop(&mut self.external_boxed) };
+                    let external_d = unsafe { &mut self.external_boxed };
+                    // SAFETY: the External state is owned, so it can be safely dropped.
+                    unsafe { core::mem::ManuallyDrop::drop(external_d) };
                     core::mem::forget(self);
                     return res;
                 }
@@ -1011,7 +1016,9 @@ impl<'a> ByteData<'a> {
                 if external.len() as usize <= crate::byte_chunk::ByteChunk::LEN {
                     let res = ByteData::from_chunk_slice(external.as_slice());
                     // SAFETY: the External state is owned, so it can be safely dropped.
-                    unsafe { core::mem::ManuallyDrop::drop(&mut self.external_inline) };
+                    let external_d = unsafe { &mut self.external_inline };
+                    // SAFETY: the External state is owned, so it can be safely dropped.
+                    unsafe { core::mem::ManuallyDrop::drop(external_d) };
                     core::mem::forget(self);
                     return res;
                 }
@@ -1348,7 +1355,7 @@ impl<'a> From<ByteData<'a>> for Vec<u8> {
                     Err(err) => err.as_slice().to_vec(),
                 }
             }
-            _ => return dat.as_slice().to_vec(),
+            _ => dat.as_slice().to_vec(),
         }
     }
 }
@@ -1543,6 +1550,7 @@ impl Iterator for ByteData<'_> {
             *slice = ByteSlice::new(re, slice.is_static());
             Some(ret)
         }
+        #[cfg(feature = "alloc")]
         unsafe fn next_shared(this: &mut ByteData<'_>) -> Option<u8> {
             // SAFETY: The caller ensures that `this.shared` is valid and mutable.
             let shared = unsafe { &mut this.shared };
@@ -1552,6 +1560,7 @@ impl Iterator for ByteData<'_> {
             shared.make_sliced(1, len - 1);
             Some(ret)
         }
+        #[cfg(feature = "alloc")]
         unsafe fn next_external_boxed(this: &mut ByteData<'_>) -> Option<u8> {
             // SAFETY: The caller ensures that `this.external_boxed` is valid and mutable.
             let ext = unsafe { &mut this.external_boxed };
@@ -1564,6 +1573,7 @@ impl Iterator for ByteData<'_> {
             ext.make_sliced_range(1..len);
             Some(ret)
         }
+        #[cfg(feature = "alloc")]
         unsafe fn next_external_inline(this: &mut ByteData<'_>) -> Option<u8> {
             // SAFETY: The caller ensures that `this.external_inline` is valid and mutable.
             let ext = unsafe { &mut this.external_inline };
@@ -1581,8 +1591,11 @@ impl Iterator for ByteData<'_> {
         match self.kind() {
             Kind::Chunk => unsafe { next_chunk(self) },
             Kind::Slice => unsafe { next_slice(self) },
+            #[cfg(feature = "alloc")]
             Kind::Shared => unsafe { next_shared(self) },
+            #[cfg(feature = "alloc")]
             Kind::ExternalBoxed => unsafe { next_external_boxed(self) },
+            #[cfg(feature = "alloc")]
             Kind::ExternalInline => unsafe { next_external_inline(self) },
         }
     }
@@ -1622,7 +1635,7 @@ impl FromIterator<u8> for ByteData<'_> {
             (0, Some(0)) => return Self::from_byte_chunk(buf),
             (siz, _) => siz,
         };
-        let mut builder = crate::shared_bytes_builder::SharedBytesBuilder::with_capacity((siz + buf.len()).min(64));
+        let mut builder = crate::shared_bytes_builder::SharedBytesBuilder::with_capacity(siz.saturating_add(buf.len()).max(64));
         builder.extend_from_slice(buf.as_slice());
         builder.extend(it);
         Self::from(builder.build())

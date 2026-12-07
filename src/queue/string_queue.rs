@@ -943,14 +943,7 @@ impl<'a> TryFrom<&crate::ByteQueue<'a>> for crate::StringQueue<'a> {
 impl core::hash::Hash for StringQueue<'_> {
     #[inline]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        let mut it = self.as_bytequeue().chunks_exact(64);
-        for chunk in it.by_ref() {
-            state.write(chunk.as_slice());
-        }
-        let remainder = it.remainder();
-        if !remainder.is_empty() {
-            state.write(remainder.as_slice());
-        }
+        super::hash_chunked(self.as_bytequeue().chunks().map(crate::ByteData::as_slice), state);
         state.write_u8(0xFF);
     }
 }

@@ -136,7 +136,11 @@ impl<'a> ByteQueue<'a> {
         self.queue.iter()
     }
 
-    /// Iterates over each non-empty chunk in the queue.
+    /// Iterates over the queue in non-overlapping chunks of exactly `chunk_size` bytes, like [`slice::chunks_exact`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `chunk_size` is 0.
     #[cfg(feature = "alloc")]
     #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
     #[inline]
@@ -880,14 +884,7 @@ impl core::hash::Hash for ByteQueue<'_> {
     #[inline]
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         state.write_usize(self.len());
-        let mut it = self.chunks_exact(64);
-        for chunk in it.by_ref() {
-            state.write(chunk.as_slice());
-        }
-        let chunk = it.remainder();
-        if !chunk.is_empty() {
-            state.write(chunk.as_slice());
-        }
+        super::hash_chunked(self.chunks().map(ByteData::as_slice), state);
     }
 }
 

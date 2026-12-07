@@ -20,8 +20,8 @@ impl<'a> Arbitrary<'a> for SharedBytesBuilder {
             buffer.reserve(4);
             let res = unsafe {
                 buffer.apply_unfilled_uninit(|buf| {
-                    // SAFETY: The bytes may be uninitialized, but we are about to fill them.
-                    let buf = unsafe { &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]) };
+                    // (inside the outer `unsafe` block) the bytes may be uninitialized, but they are only written to before being reported as filled.
+                    let buf = &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]);
                     let len = maxlen.min(buf.len());
                     if len == 0 {
                         return (Ok(false), 0);
@@ -55,8 +55,8 @@ impl<'a> Arbitrary<'a> for SharedBytesBuilder {
             // SAFETY: `apply_unfilled_uninit` requires the caller to ensure the buffer is properly allocated and uninitialized.
             let res = unsafe {
                 buffer.apply_unfilled_uninit(|buf| {
-                    // SAFETY: The bytes may be uninitialized, but we are about to fill them.
-                    let buf = unsafe { &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]) };
+                    // (inside the outer `unsafe` block) the bytes may be uninitialized, but they are only written to before being reported as filled.
+                    let buf = &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]);
                     let len = maxlen.min(buf.len());
                     if len == 0 {
                         return (Ok(false), 0);

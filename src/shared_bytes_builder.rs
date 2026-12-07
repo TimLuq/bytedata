@@ -194,7 +194,7 @@ impl SharedBytesBuilder {
         let new_len = if new_off >= 0x0000_4000 {
             (new_off & 0xFFFF_C000)
                 .saturating_add(0x0000_4000)
-                .max(off.saturating_mul(2) & 0xFFFF_C000)
+                .max(off.saturating_mul(2).min(MAX_CAP) & !0x3FFF_usize)
                 .min(MAX_CAP)
         } else {
             new_off.next_power_of_two()
@@ -220,6 +220,7 @@ impl SharedBytesBuilder {
             #[allow(clippy::unwrap_used)]
             let old_layout =
                 core::alloc::Layout::from_size_align(self.len as usize, self.align).unwrap();
+            #[allow(clippy::unwrap_used)]
             let new_layout = core::alloc::Layout::from_size_align(new_len, self.align).unwrap();
             // SAFETY: `old_layout` is the layout of the old allocation.
             let mut ptr = unsafe { alloc::alloc::realloc(self.dat, old_layout, new_layout.size()) };
@@ -271,8 +272,10 @@ impl SharedBytesBuilder {
             // reallocate if necessary
             if new_off > builder.len as usize {
                 let new_len = if new_off > 0x0000_8000 {
-                    (new_off & 0xFFFF_8000)
+                    // grow geometrically (at least doubling) to keep repeated appends amortized O(1)
+                    (new_off & !0x7FFF_usize)
                         .saturating_add(0x0000_8000)
+                        .max(off.saturating_mul(2).min(MAX_CAP) & !0x7FFF_usize)
                         .min(MAX_CAP)
                 } else {
                     new_off.next_power_of_two()
@@ -458,18 +461,28 @@ impl SharedBytesBuilder {
     /// # Panics
     ///
     /// Panics if the `fun` function returns a length greater than the reserved capacity.
+    ///
+    /// # Correct usage
+    ///
+    /// The slice is zero-filled before `fun` is called, so every byte starts out initialized.
+    /// `fun` must not write [`MaybeUninit::uninit()`](core::mem::MaybeUninit::uninit) (or otherwise de-initialize)
+    /// any of the first `n` bytes, where `n` is the length it returns; those bytes are exposed as initialized data afterwards.
+    /// This method will become `unsafe` (or take `&mut [u8]`) in the next breaking release.
     #[deprecated(note = "Use `apply_unfilled_uninit` instead", since = "0.1.23")]
     #[inline]
     pub fn apply_unfilled<R, F>(&mut self, fun: F) -> R
     where
         F: FnOnce(&mut [core::mem::MaybeUninit<u8>]) -> (R, usize),
     {
-        // SAFETY: We are zeroing the uninitialized memory before passing it to the user function
-        unsafe { self.apply_unfilled_uninit(|data| {
-            // SAFETY: We are zeroing the uninitialized memory before passing it to the user function.
-            unsafe { core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len()) };
-            fun(data)
-        }) }
+        // SAFETY: the memory is zeroed before it is passed to the user function, so the reported bytes are initialized
+        // unless the function explicitly de-initializes them (documented as not allowed).
+        #[allow(clippy::multiple_unsafe_ops_per_block)]
+        unsafe {
+            self.apply_unfilled_uninit(|data| {
+                core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len());
+                fun(data)
+            })
+        }
     }
 
     /// Apply a function to the unused reserved bytes.
@@ -518,10 +531,13 @@ impl SharedBytesBuilder {
     /// # Panics
     ///
     /// Panics if the `fun` function returns a length greater than the reserved capacity.
-    /// 
-    /// # Safety
     ///
-    /// The caller must ensure that the function does not read uninitialized memory, write beyond the reserved capacity, or return a length greater than written.
+    /// # Correct usage
+    ///
+    /// The slice is zero-filled before `fun` is called, so every byte starts out initialized.
+    /// `fun` must not write [`MaybeUninit::uninit()`](core::mem::MaybeUninit::uninit) (or otherwise de-initialize)
+    /// any of the first `n` bytes, where `n` is the length it returns; those bytes are exposed as initialized data afterwards.
+    /// This method will become `unsafe` (or take `&mut [u8]`) in the next breaking release.
     #[deprecated(note = "Use `apply_unfilled_uninit_async` instead", since = "0.1.23")]
     #[inline]
     pub async fn apply_unfilled_async<'l, R, Fut, Fun>(&'l mut self, fun: Fun) -> R
@@ -529,12 +545,12 @@ impl SharedBytesBuilder {
         Fut: core::future::Future<Output = (R, usize)> + Send + 'l,
         Fun: (FnOnce(core::pin::Pin<&'l mut [core::mem::MaybeUninit<u8>]>) -> Fut) + Send + 'l,
     {
-        // SAFETY: We are zeroing the uninitialized memory before passing it to the user function.
+        // SAFETY: the memory is zeroed before it is passed to the user function (see `apply_unfilled`).
+        #[allow(clippy::multiple_unsafe_ops_per_block)]
         unsafe { self.apply_unfilled_uninit_async(|data| {
-            // SAFETY: temporarily get a mutable reference from the pinned slice to zero it out.
+            // `[MaybeUninit<u8>]` is `Unpin`, so the pinned slice can be unpinned to zero it out.
             let data = core::pin::Pin::get_mut(data);
-            // SAFETY: We are zeroing the uninitialized memory before passing it to the user function.
-            unsafe { core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len()) };
+            core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len());
             // then re-pin the slice before passing it to the user function.
             let data = core::pin::Pin::new(data);
             fun(data)

@@ -216,6 +216,7 @@ impl Write for SharedBytesBuilder {
                     break;
                 } else {
                     // if the buffer was of zero length
+                    #[allow(clippy::needless_continue)]
                     continue;
                 }
             }
@@ -453,6 +454,10 @@ impl Write for crate::ByteQueue<'_> {
                     break;
                 }
                 let builder = builder.build();
+                if builder.is_empty() {
+                    // all buffers consumed; `len` may have been saturated on overflow
+                    break;
+                }
                 len -= builder.len();
                 written += builder.len();
                 slf.push_back(builder);

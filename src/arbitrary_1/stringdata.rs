@@ -61,10 +61,8 @@ impl<'a> Arbitrary<'a> for StringData<'a> {
                     // SAFETY: `apply_unfilled_uninit` requires the caller to ensure the buffer is properly allocated and uninitialized.
                     unsafe {
                         buffer.apply_unfilled_uninit(|buf| {
-                            // SAFETY: The bytes may be uninitialized, but we are about to fill them.
-                            let buf = unsafe {
-                                &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8])
-                            };
+                            // (inside the outer `unsafe` block) the bytes may be uninitialized, but they are only written to before being reported as filled.
+                            let buf = &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]);
                             let encoded = ch.encode_utf8(buf);
                             ((), encoded.len())
                         });
@@ -115,10 +113,8 @@ impl<'a> Arbitrary<'a> for StringData<'a> {
                     // SAFETY: `apply_unfilled` requires the caller to ensure the buffer is properly allocated and uninitialized.
                     unsafe {
                         buffer.apply_unfilled_uninit(|buf| {
-                            // SAFETY: The bytes may be uninitialized, but we are about to fill them.
-                            let buf = unsafe {
-                                &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8])
-                            };
+                            // (inside the outer `unsafe` block) the bytes may be uninitialized, but they are only written to before being reported as filled.
+                            let buf = &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]);
                             let encoded = ch.encode_utf8(buf);
                             ((), encoded.len())
                         });
