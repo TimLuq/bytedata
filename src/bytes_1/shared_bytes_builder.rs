@@ -7,7 +7,7 @@ use crate::SharedBytesBuilder;
 unsafe impl bytes::BufMut for SharedBytesBuilder {
     #[inline]
     fn remaining_mut(&self) -> usize {
-        crate::MAX_CAP - (self.off as usize)
+        self.max_available()
     }
 
     #[inline]

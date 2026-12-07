@@ -100,7 +100,7 @@ impl From<bytes::Bytes> for ByteData<'_> {
         // check if the bytes::Bytes doesn't have owned data (is non-static)
         #[cfg(all(not(feature = "bytes_1_safe"), feature = "bytes_1_unsafe"))]
         {
-            const _: () = assert!(size_of::<bytes::Bytes>() == size_of::<super::SBytes>());
+            const _: () = assert!(core::mem::size_of::<bytes::Bytes>() == core::mem::size_of::<super::SBytes>());
             let b = unsafe { core::mem::transmute::<&bytes::Bytes, &super::SBytes>(&dat) };
             if b.data.load(core::sync::atomic::Ordering::Acquire).is_null() {
                 let ret = Self::from_static(unsafe { core::slice::from_raw_parts(dat.as_ptr(), dat.len()) });
