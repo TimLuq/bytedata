@@ -241,8 +241,23 @@ impl<'a> StringQueue<'a> {
     /// Iterates over each character in the queue.
     #[inline]
     #[must_use]
-    pub fn chars_indecies(&self) -> super::CharIndecies<'a, '_> {
-        super::char_iter::CharIndecies::new(self)
+    pub fn chars_indices(&self) -> super::CharIndices<'a, '_> {
+        super::char_iter::CharIndices::new(self)
+    }
+
+    /// Iterates over each character in the queue.
+    #[inline]
+    #[must_use]
+    pub fn into_chars_indices(self) -> super::OwnedCharIndices<'a> {
+        super::char_iter::OwnedCharIndices::new(self)
+    }
+
+    /// Iterates over each character in the queue. Alias for `chars_indices`. Use `chars_indices` instead.
+    #[inline]
+    #[must_use]
+    #[deprecated(note = "Use `chars_indices` instead", since = "0.1.23")]
+    pub fn chars_indecies(&self) -> super::CharIndices<'a, '_> {
+        self.chars_indices()
     }
 
     /// Iterates over each byte in the queue.
@@ -262,14 +277,14 @@ impl<'a> StringQueue<'a> {
     /// Iterates over each chunk of bytes in the queue.
     #[inline]
     #[must_use]
-    pub fn byte_chunks(&self) -> super::LinkedIter<'a, '_> {
+    pub const fn byte_chunks(&self) -> super::LinkedIter<'a, '_> {
         self.queue.chunks()
     }
 
     /// Iterates over each chunk of string data in the queue.
     #[inline]
     #[must_use]
-    pub fn chunks(&self) -> super::LinkedStrIter<'a, '_> {
+    pub const fn chunks(&self) -> super::LinkedStrIter<'a, '_> {
         // SAFETY: The queue only contains valid utf-8 strings.
         unsafe { super::LinkedStrIter::new(self.queue.chunks()) }
     }
@@ -277,22 +292,22 @@ impl<'a> StringQueue<'a> {
     /// Split the queue on a certain str sequence.
     #[inline]
     #[must_use]
-    pub const fn split_on<'b>(&'b self, needle: &'b str) -> super::SplitOnStr<'a, 'b> {
-        super::SplitOnStr::new(self, needle, 0)
+    pub const fn split_on<'b>(&'b self, needle: &'b str, mode: crate::NeedleSplitMode) -> super::SplitOnStr<'a, 'b> {
+        super::SplitOnStr::new(self, needle, mode, 0)
     }
 
     /// Split the queue on a certain str sequence.
     #[inline]
     #[must_use]
-    pub const fn splitn_on<'b>(&'b self, needle: &'b str, max: usize) -> super::SplitOnStr<'a, 'b> {
-        super::SplitOnStr::new(self, needle, max)
+    pub const fn splitn_on<'b>(&'b self, needle: &'b str, mode: crate::NeedleSplitMode, max: usize) -> super::SplitOnStr<'a, 'b> {
+        super::SplitOnStr::new(self, needle, mode, max)
     }
 
     /// Split the queue on a certain byte sequence.
     #[inline]
     #[must_use]
-    pub const fn split_on_bytes<'b>(&'b self, needle: &'b [u8]) -> super::SplitOn<'a, 'b> {
-        super::SplitOn::new(self.as_bytequeue(), needle, 0)
+    pub const fn split_on_bytes<'b>(&'b self, needle: &'b [u8], mode: crate::NeedleSplitMode) -> super::SplitOn<'a, 'b> {
+        super::SplitOn::new(self.as_bytequeue(), needle, mode, 0)
     }
 
     /// Split the queue on a certain byte sequence.
@@ -301,9 +316,10 @@ impl<'a> StringQueue<'a> {
     pub const fn splitn_on_bytes<'b>(
         &'b self,
         needle: &'b [u8],
+        mode: crate::NeedleSplitMode,
         max: usize,
     ) -> super::SplitOn<'a, 'b> {
-        super::SplitOn::new(self.as_bytequeue(), needle, max)
+        super::SplitOn::new(self.as_bytequeue(), needle, mode, max)
     }
 
     /// Append another `StringQueue` to the end of this one.
@@ -399,9 +415,15 @@ impl<'a> StringQueue<'a> {
     #[inline]
     #[must_use]
     pub fn find_char<F: FnMut(char) -> bool>(&mut self, mut fun: F) -> Option<usize> {
-        self.chars_indecies()
-            .find(|&(_, ch)| fun(ch))
-            .map(|(position, _)| position)
+        let mut offset = 0;
+        for chunk in self.chunks() {
+            let chunk = chunk.as_str();
+            if let Some(pos) = chunk.char_indices().find_map(|(i, ch)| fun(ch).then_some(i)) {
+                return Some(offset + pos);
+            }
+            offset += chunk.len();
+        }
+        None
     }
 
     /// Move data to the returned `StringQueue` until the char predicate returns `false`.
@@ -425,7 +447,7 @@ impl<'a> StringQueue<'a> {
     #[inline]
     #[must_use]
     pub fn take_line(&mut self) -> Self {
-        let Some(position) = self.find_char(|ch| ch == '\n') else {
+        let Some(position) = self.as_bytequeue().find_byte(|ch| ch == b'\n') else {
             return core::mem::replace(self, Self::new());
         };
         let mut ret = self.queue.split_off(position + 1);
@@ -847,7 +869,7 @@ impl<'a> TryFrom<&crate::ByteQueue<'a>> for crate::StringQueue<'a> {
                         dat[dat_len..dat_len + best_split_pos]
                             .copy_from_slice(&chunk.as_slice()[..best_split_pos]);
                         chunk.make_sliced(best_split_pos..);
-                        dat_len = needed;
+                        dat_len += best_split_pos;
                     }
                 }
                 match core::str::from_utf8(&dat[..dat_len]) {
@@ -918,6 +940,14 @@ impl<'a> TryFrom<&crate::ByteQueue<'a>> for crate::StringQueue<'a> {
     }
 }
 
+impl core::hash::Hash for StringQueue<'_> {
+    #[inline]
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        super::hash_chunked(self.as_bytequeue().chunks().map(crate::ByteData::as_slice), state);
+        state.write_u8(0xFF);
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -966,6 +996,13 @@ mod tests {
             assert_eq!(sq.chunk_len(), 1);
             assert_eq!(sq.len(), 6);
             assert_eq!(sq, "åäö");
+        };
+        {
+            let mut bq = ByteQueue::new();
+            bq.push_back(crate::ByteData::from_static(b"\xC2"));
+            bq.push_back(crate::ByteData::from_static(b"\xA2abcdefghijklm"));
+            let sq = StringQueue::try_from(&bq).unwrap();
+            assert_eq!(sq, "¢abcdefghijklm");
         };
     }
 }

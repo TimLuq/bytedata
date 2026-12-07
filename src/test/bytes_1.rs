@@ -3,16 +3,9 @@
 fn test_bytedata_bytes_1_static() {
     let s0 = ::bytes_1::Bytes::from_static(b"hello world");
     let s0 = crate::bytedata::ByteData::from(s0);
-    #[cfg(not(feature = "bytes_1_safe"))]
     assert!(matches!(
         unsafe { s0.chunk.kind() },
-        crate::bytedata::Kind::Slice | crate::bytedata::Kind::Chunk
-    ));
-    #[cfg(feature = "bytes_1_safe")]
-    assert!(matches!(
-        // SAFETY: chunk.kind() is safe to call for all types
-        unsafe { s0.chunk.kind() },
-        crate::bytedata::Kind::Shared
+        crate::bytedata::Kind::Chunk
     ));
     assert_eq!(s0, b"hello world".as_slice());
 }
@@ -25,7 +18,7 @@ fn test_bytedata_bytes_1_borrowed() {
     assert!(matches!(
         // SAFETY: chunk.kind() is safe to call for all types
         unsafe { s0.chunk.kind() },
-        crate::bytedata::Kind::Shared
+        crate::bytedata::Kind::Chunk
     ));
     assert_eq!(s0, b"hello world".as_slice());
 }
@@ -39,7 +32,7 @@ fn test_bytedata_bytes_1_boxed() {
     assert!(matches!(
         // SAFETY: chunk.kind() is safe to call for all types
         unsafe { s0.chunk.kind() },
-        crate::bytedata::Kind::Shared
+        crate::bytedata::Kind::Chunk
     ));
     assert_eq!(s0, b"hello world".as_slice());
 }
@@ -53,7 +46,7 @@ fn test_bytedata_bytes_1_vec_exact() {
     assert!(matches!(
         // SAFETY: chunk.kind() is safe to call for all types
         unsafe { s0.chunk.kind() },
-        crate::bytedata::Kind::Shared
+        crate::bytedata::Kind::Chunk
     ));
     assert_eq!(s0, b"hello world".as_slice());
 }
@@ -68,7 +61,7 @@ fn test_bytedata_bytes_1_vec_extra() {
     assert!(matches!(
         // SAFETY: chunk.kind() is safe to call for all types
         unsafe { s0.chunk.kind() },
-        crate::bytedata::Kind::Shared
+        crate::bytedata::Kind::Chunk
     ));
     assert_eq!(s0, b"hello world".as_slice());
 }

@@ -121,7 +121,7 @@ impl core::fmt::Debug for StaticInterning {
     }
 }
 
-impl super::ByteInterning<'static> for StaticInterning {
+unsafe impl super::ByteInterning<'static> for StaticInterning {
     #[inline]
     fn intern<'b>(&self, value: ByteData<'b>) -> Result<ByteData<'static>, ByteData<'b>> {
         let len = value.len();
@@ -147,7 +147,7 @@ impl super::ByteInterning<'static> for StaticInterning {
         if let Some(value) = ptr.get(value.as_slice()) {
             return value.key().clone();
         }
-        let value = value.into_shared();
+        let value = value.into_shared_trunc();
         match ptr.entry(value) {
             dashmap::Entry::Occupied(entry) => entry.key().clone(),
             dashmap::Entry::Vacant(entry) => entry.insert(()).key().clone(),

@@ -65,7 +65,7 @@ impl<'b> nom::Compare<&'b [u8]> for crate::ByteQueue<'_> {
             let (a, rest2) = rest.split_at(s.len().min(rest.len()));
             rest = rest2;
             match nom::Compare::compare(&s.as_slice(), a) {
-                nom::CompareResult::Ok => continue,
+                nom::CompareResult::Ok => (),
                 nom::CompareResult::Error => return nom::CompareResult::Error,
                 nom::CompareResult::Incomplete => return nom::CompareResult::Incomplete,
             }
@@ -85,7 +85,7 @@ impl<'b> nom::Compare<&'b [u8]> for crate::ByteQueue<'_> {
             let (a, rest2) = rest.split_at(s.len().min(rest.len()));
             rest = rest2;
             match nom::Compare::compare_no_case(&s.as_slice(), a) {
-                nom::CompareResult::Ok => continue,
+                nom::CompareResult::Ok => (),
                 nom::CompareResult::Error => return nom::CompareResult::Error,
                 nom::CompareResult::Incomplete => return nom::CompareResult::Incomplete,
             }
@@ -173,24 +173,21 @@ impl<'b> nom::FindToken<&'b char> for crate::ByteQueue<'_> {
 
 #[cfg(feature = "alloc")]
 impl nom::HexDisplay for crate::ByteQueue<'_> {
+    #[track_caller]
     #[inline]
     fn to_hex(&self, chunk_size: usize) -> alloc::string::String {
         self.to_hex_from(chunk_size, 0)
     }
 
+    #[track_caller]
     #[inline]
     fn to_hex_from(&self, chunk_size: usize, from: usize) -> alloc::string::String {
-        use core::fmt::Write;
-        let len = self.len() - from;
-        #[allow(clippy::integer_division)]
-        let mut st = alloc::string::String::with_capacity((len << 1) + 1 + (len / chunk_size));
-        for (i, chunk) in self.bytes().skip(from).enumerate() {
-            if i % chunk_size == 0 {
-                st.push('\n');
-            }
-            write!(st, "{chunk:02x}").unwrap();
+        // a hex dump is a debugging aid, so copying to a contiguous buffer is fine and guarantees identical output to nom's
+        let mut bytes = alloc::vec::Vec::<u8>::with_capacity(self.len());
+        for bd in self.chunks() {
+            bytes.extend_from_slice(bd);
         }
-        st
+        nom::HexDisplay::to_hex_from(bytes.as_slice(), chunk_size, from)
     }
 }
 
@@ -277,7 +274,7 @@ impl nom::InputTakeAtPosition for crate::ByteQueue<'_> {
     {
         match self.find_byte(predicate) {
             None => Err(nom::Err::Incomplete(nom::Needed::new(1))),
-            Some(0) => Err(nom::Err::Failure(E::from_error_kind(self.clone(), e))),
+            Some(0) => Err(nom::Err::Error(E::from_error_kind(self.clone(), e))),
             Some(aa) => Ok((self.slice(aa..), self.slice(..aa))),
         }
     }
@@ -310,7 +307,7 @@ impl nom::InputTakeAtPosition for crate::ByteQueue<'_> {
     {
         match self.find_byte(predicate) {
             None => Ok((Self::new(), self.clone())),
-            Some(0) => Err(nom::Err::Failure(E::from_error_kind(self.clone(), e))),
+            Some(0) => Err(nom::Err::Error(E::from_error_kind(self.clone(), e))),
             Some(aa) => Ok((self.slice(aa..), self.slice(..aa))),
         }
     }

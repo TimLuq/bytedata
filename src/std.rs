@@ -3,18 +3,12 @@ use std::io::{BufRead, IoSliceMut, Read, Write};
 use crate::{ByteData, SharedBytes, SharedBytesBuilder};
 
 fn read_until_inner(dd: &[u8], byte: u8, buf: &mut Vec<u8>) -> usize {
-    let len = dd.len();
-    let mut i = 0;
-    while i < len {
-        if dd[i] == byte {
-            i += 1;
-            buf.extend_from_slice(&dd[..i]);
-            return i;
-        }
-        i += 1;
+    if let Some(pos) = memchr::memchr(byte, dd) {
+        buf.extend_from_slice(&dd[..=pos]);
+        return pos + 1;
     }
     buf.extend_from_slice(dd);
-    len
+    dd.len()
 }
 
 fn read_vectored_inner(mut slic: *const u8, len: usize, bufs: &mut [IoSliceMut<'_>]) -> usize {
@@ -28,7 +22,7 @@ fn read_vectored_inner(mut slic: *const u8, len: usize, bufs: &mut [IoSliceMut<'
             continue;
         }
 
-        let blen = buf.len().min(len);
+        let blen = buf.len().min(left);
         // SAFETY: we know that the buffer is large enough as we checked it before
         unsafe { core::ptr::copy_nonoverlapping(slic, buf.as_mut_ptr(), blen) };
         // SAFETY: the pointer gets moved by `blen` which is guaranteed to be in bounds
@@ -44,7 +38,7 @@ impl Read for ByteData<'_> {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let len = buf.len().min(self.len());
-        buf.copy_from_slice(&self.as_slice()[..len]);
+        buf[..len].copy_from_slice(&self.as_slice()[..len]);
         self.make_sliced(len..);
         Ok(len)
     }
@@ -111,7 +105,7 @@ impl Read for SharedBytes {
     #[inline]
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let len = buf.len().min(self.len());
-        buf.copy_from_slice(&self.as_slice()[..len]);
+        buf[..len].copy_from_slice(&self.as_slice()[..len]);
         self.make_sliced(len, self.len() - len);
         Ok(len)
     }
@@ -178,8 +172,22 @@ impl Write for SharedBytesBuilder {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let len = buf.len();
-        self.extend_from_slice(buf);
-        Ok(len)
+        if len == 0 {
+            return Ok(0);
+        }
+        let max_available = self.max_available();
+        if max_available == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "write failed as the buffer is full",
+            ));
+        }
+        if len <= max_available {
+            self.extend_from_slice(buf);
+            return Ok(len)
+        }
+        self.extend_from_slice(&buf[..max_available]);
+        Ok(max_available)
     }
 
     #[inline]
@@ -204,22 +212,31 @@ impl Write for SharedBytesBuilder {
                     // SAFETY: the pointer gets moved by `ml` which is guaranteed to be in bounds
                     targ = unsafe { targ.add(ml) };
                     len += ml;
+                } else if max == len {
+                    break;
+                } else {
+                    // if the buffer was of zero length
+                    #[allow(clippy::needless_continue)]
+                    continue;
                 }
             }
             len
         }
-        let mut len = 0;
+        let mut len = 0_usize;
         for buf in bufs {
-            len += buf.len();
+            len = len.saturating_add(buf.len());
         }
         if len == 0 {
             return Ok(0);
         }
-        self.reserve(len);
-        let out_len = self.apply_unfilled(|targ| {
-            let out_len = inner(targ, bufs);
-            (out_len, out_len)
-        });
+        self.reserve(len.min(self.max_available()));
+        // SAFETY: `apply_unfilled_uninit` requires the caller to ensure the buffer is properly allocated and uninitialized.
+        let out_len = unsafe {
+            self.apply_unfilled_uninit(|targ| {
+                let out_len = inner(targ, bufs);
+                (out_len, out_len)
+            })
+        };
         if out_len != 0 {
             Ok(out_len)
         } else {
@@ -373,14 +390,26 @@ impl BufRead for crate::ByteQueue<'_> {
 impl Write for crate::ByteQueue<'_> {
     #[inline]
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let len = buf.len();
-        if len <= crate::ByteChunk::LEN {
-            self.push_back(ByteData::from_chunk_slice(buf));
-            return Ok(len);
+        fn v_inner(slf: &mut crate::ByteQueue<'_>, mut buf: &[u8]) -> usize {
+            let mut written = 0_usize;
+            while !buf.is_empty() {
+                let len = buf.len();
+                if len <= crate::ByteChunk::LEN {
+                    slf.push_back(ByteData::from_chunk_slice(buf));
+                    return len + written;
+                }
+                let siz = core::cmp::min(len, 0x0003_FF80);
+                let chunk = ByteData::from_shared(buf[..siz].into());
+                slf.push_back(chunk);
+                buf = &buf[siz..];
+                written += siz;
+            }
+            written
         }
-        let buf = ByteData::from_shared(buf.into());
-        self.push_back(buf);
-        Ok(len)
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        Ok(v_inner(self, buf))
     }
 
     #[inline]
@@ -390,9 +419,59 @@ impl Write for crate::ByteQueue<'_> {
 
     #[inline]
     fn write_vectored(&mut self, bufs: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
-        let mut shared = crate::SharedBytesBuilder::new();
-        let res = Write::write_vectored(&mut shared, bufs)?;
-        self.push_back(shared.build());
-        Ok(res)
+        #[allow(clippy::elidable_lifetime_names)]
+        fn wv_inner(slf: &mut crate::ByteQueue<'_>, mut bufs: &[std::io::IoSlice<'_>], mut len: usize) -> usize {
+            let mut written = 0_usize;
+            let mut offset = 0_usize;
+            while len != 0 {
+                if len <= crate::ByteChunk::LEN {
+                    let mut single_buf = crate::ByteChunk::default();
+                    for buf in bufs {
+                        for &by in &buf[offset..] {
+                            _ = single_buf.push(by);
+                        }
+                        offset = 0;
+                    }
+                    slf.push_back(single_buf);
+                    return len + written;
+                }
+                
+                let mut siz = core::cmp::min(len, 0x0003_FF80);
+                let mut builder = crate::SharedBytesBuilder::with_capacity(siz);
+                let mut consumed_chunks = 0;
+                for buf in bufs {
+                    let slic = &buf[offset..];
+                    if slic.len() <= siz {
+                        builder.extend_from_slice(slic);
+                        offset = 0;
+                        siz -= slic.len();
+                        consumed_chunks += 1;
+                        continue;
+                    }
+                    let slic = &slic[..siz];
+                    builder.extend_from_slice(slic);
+                    offset += siz;
+                    break;
+                }
+                let builder = builder.build();
+                if builder.is_empty() {
+                    // all buffers consumed; `len` may have been saturated on overflow
+                    break;
+                }
+                len -= builder.len();
+                written += builder.len();
+                slf.push_back(builder);
+                bufs = &bufs[consumed_chunks..];
+            }
+            written
+        }
+        let mut len = 0_usize;
+        for buf in bufs {
+            len = len.saturating_add(buf.len());
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        Ok(wv_inner(self, bufs, len))
     }
 }

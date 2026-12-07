@@ -4,13 +4,13 @@ impl<'b> nom::Compare<crate::ByteData<'b>> for crate::StringQueue<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare(&self, t: crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare(self.as_bytequeue(), t.as_slice())
+        nom::Compare::compare(self, t.as_slice())
     }
 
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare_no_case(&self, t: crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare_no_case(self.as_bytequeue(), t.as_slice())
+        nom::Compare::compare_no_case(self, t.as_slice())
     }
 }
 
@@ -18,13 +18,13 @@ impl<'b: 'c, 'c> nom::Compare<&'c crate::ByteData<'b>> for crate::StringQueue<'_
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare(&self, t: &'c crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare(self.as_bytequeue(), t.as_slice())
+        nom::Compare::compare(self, t.as_slice())
     }
 
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare_no_case(&self, t: &'c crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare_no_case(self.as_bytequeue(), t.as_slice())
+        nom::Compare::compare_no_case(self, t.as_slice())
     }
 }
 
@@ -60,12 +60,19 @@ impl<'b> nom::Compare<&'b [u8]> for crate::StringQueue<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare(&self, t: &'b [u8]) -> nom::CompareResult {
+        // a match of a non-UTF-8 needle would end (or start) inside a char, and nom would then slice there
+        if core::str::from_utf8(t).is_err() {
+            return nom::CompareResult::Error;
+        }
         nom::Compare::compare(self.as_bytequeue(), t)
     }
 
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare_no_case(&self, t: &'b [u8]) -> nom::CompareResult {
+        if core::str::from_utf8(t).is_err() {
+            return nom::CompareResult::Error;
+        }
         nom::Compare::compare_no_case(self.as_bytequeue(), t)
     }
 }
@@ -74,7 +81,7 @@ impl<'b> nom::Compare<&'b str> for crate::StringQueue<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn compare(&self, t: &'b str) -> nom::CompareResult {
-        nom::Compare::compare(self, t.as_bytes())
+        nom::Compare::compare(self.as_bytequeue(), t.as_bytes())
     }
 
     #[inline]
@@ -98,23 +105,25 @@ impl<'b> nom::Compare<&'b str> for crate::StringQueue<'_> {
     }
 }
 
-impl<'b> nom::FindSubstring<crate::ByteData<'b>> for crate::StringQueue<'_> {
+impl<'b> nom::FindSubstring<crate::StringData<'b>> for crate::StringQueue<'_> {
     #[inline]
-    fn find_substring(&self, substr: crate::ByteData<'b>) -> Option<usize> {
-        self.as_bytequeue().find_slice(substr.as_slice())
+    fn find_substring(&self, substr: crate::StringData<'b>) -> Option<usize> {
+        self.as_bytequeue().find_slice(substr.as_bytes())
     }
 }
 
-impl<'b: 'c, 'c> nom::FindSubstring<&'c crate::ByteData<'b>> for crate::StringQueue<'_> {
+impl<'b: 'c, 'c> nom::FindSubstring<&'c crate::StringData<'b>> for crate::StringQueue<'_> {
     #[inline]
-    fn find_substring(&self, substr: &'c crate::ByteData<'b>) -> Option<usize> {
-        self.as_bytequeue().find_slice(substr.as_slice())
+    fn find_substring(&self, substr: &'c crate::StringData<'b>) -> Option<usize> {
+        self.as_bytequeue().find_slice(substr.as_bytes())
     }
 }
 
 impl<'b> nom::FindSubstring<&'b [u8]> for crate::StringQueue<'_> {
     #[inline]
     fn find_substring(&self, substr: &'b [u8]) -> Option<usize> {
+        // a valid UTF-8 needle can only match on char boundaries; an invalid one can never match on both
+        core::str::from_utf8(substr).ok()?;
         self.as_bytequeue().find_slice(substr)
     }
 }
@@ -172,12 +181,12 @@ impl nom::HexDisplay for crate::StringQueue<'_> {
 
 impl<'a> nom::InputIter for crate::StringQueue<'a> {
     type Item = char;
-    type Iter = core::iter::Enumerate<crate::queue::OwnedCharIter<'a>>;
+    type Iter = crate::queue::OwnedCharIndices<'a>;
     type IterElem = crate::queue::OwnedCharIter<'a>;
 
     #[inline]
     fn iter_indices(&self) -> Self::Iter {
-        Iterator::enumerate(self.clone().into_chars())
+        self.clone().into_chars_indices()
     }
 
     #[inline]
@@ -190,15 +199,35 @@ impl<'a> nom::InputIter for crate::StringQueue<'a> {
     where
         P: Fn(Self::Item) -> bool,
     {
-        self.chars().position(predicate)
+        for (i, ch) in self.chars_indices() {
+            if predicate(ch) {
+                return Some(i);
+            }
+        }
+        None
     }
 
     #[inline]
-    fn slice_index(&self, count: usize) -> Result<usize, nom::Needed> {
-        if self.len() >= count {
-            Ok(count)
-        } else {
-            Err(nom::Needed::new(count - self.len()))
+    fn slice_index(&self, mut count: usize) -> Result<usize, nom::Needed> {
+        if count == 0 {
+            return Ok(0);
+        }
+        if self.len() < count {
+            return Err(nom::Needed::new(count - self.len()));
+        }
+        let mut it = self.chars_indices();
+        loop {
+            if it.next().is_none() {
+                return Err(nom::Needed::new(count));
+            }
+            count -= 1;
+            if count != 0 {
+                continue;
+            }
+            if let Some((res, _)) = it.next() {
+                return Ok(res);
+            }
+            return Ok(self.len());
         }
     }
 }
@@ -234,7 +263,7 @@ impl nom::InputTakeAtPosition for crate::StringQueue<'_> {
         P: Fn(Self::Item) -> bool,
     {
         let av = self
-            .chars_indecies()
+            .chars_indices()
             .find(|&(_, ch)| predicate(ch))
             .map(|(i, _)| i);
         #[allow(clippy::option_if_let_else)]
@@ -256,12 +285,12 @@ impl nom::InputTakeAtPosition for crate::StringQueue<'_> {
         P: Fn(Self::Item) -> bool,
     {
         let a = self
-            .chars_indecies()
+            .chars_indices()
             .find(|&(_, ch)| predicate(ch))
             .map(|(i, _)| i);
         match a {
             None => Err(nom::Err::Incomplete(nom::Needed::new(1))),
-            Some(0) => Err(nom::Err::Failure(E::from_error_kind(self.clone(), e))),
+            Some(0) => Err(nom::Err::Error(E::from_error_kind(self.clone(), e))),
             Some(a) => Ok((self.slice(a..), self.slice(..a))),
         }
     }
@@ -275,7 +304,7 @@ impl nom::InputTakeAtPosition for crate::StringQueue<'_> {
         P: Fn(Self::Item) -> bool,
     {
         let av = self
-            .chars_indecies()
+            .chars_indices()
             .find(|&(_, ch)| predicate(ch))
             .map(|(i, _)| i);
         #[allow(clippy::option_if_let_else)]
@@ -297,12 +326,12 @@ impl nom::InputTakeAtPosition for crate::StringQueue<'_> {
         P: Fn(Self::Item) -> bool,
     {
         let a = self
-            .chars_indecies()
+            .chars_indices()
             .find(|&(_, ch)| predicate(ch))
             .map(|(i, _)| i);
         match a {
             None => Ok((Self::new(), self.clone())),
-            Some(0) => Err(nom::Err::Failure(E::from_error_kind(self.clone(), e))),
+            Some(0) => Err(nom::Err::Error(E::from_error_kind(self.clone(), e))),
             Some(a) => Ok((self.slice(a..), self.slice(..a))),
         }
     }

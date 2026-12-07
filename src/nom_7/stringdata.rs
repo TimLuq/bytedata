@@ -7,20 +7,6 @@ impl nom::AsBytes for crate::StringData<'_> {
     }
 }
 
-impl<'b> nom::Compare<crate::ByteData<'b>> for crate::StringData<'_> {
-    #[inline]
-    #[allow(clippy::min_ident_chars)]
-    fn compare(&self, t: crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare(&self.as_bytes(), t.as_slice())
-    }
-
-    #[inline]
-    #[allow(clippy::min_ident_chars)]
-    fn compare_no_case(&self, t: crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare_no_case(&self.as_bytes(), t.as_slice())
-    }
-}
-
 impl<'b> nom::Compare<crate::StringData<'b>> for crate::StringData<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
@@ -32,20 +18,6 @@ impl<'b> nom::Compare<crate::StringData<'b>> for crate::StringData<'_> {
     #[allow(clippy::min_ident_chars)]
     fn compare_no_case(&self, t: crate::StringData<'b>) -> nom::CompareResult {
         nom::Compare::compare_no_case(&self.as_str(), t.as_str())
-    }
-}
-
-impl<'b: 'c, 'c> nom::Compare<&'c crate::ByteData<'b>> for crate::StringData<'_> {
-    #[inline]
-    #[allow(clippy::min_ident_chars)]
-    fn compare(&self, t: &'c crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare(&self.as_bytes(), t.as_slice())
-    }
-
-    #[inline]
-    #[allow(clippy::min_ident_chars)]
-    fn compare_no_case(&self, t: &'c crate::ByteData<'b>) -> nom::CompareResult {
-        nom::Compare::compare_no_case(&self.as_bytes(), t.as_slice())
     }
 }
 
@@ -63,20 +35,6 @@ impl<'b: 'c, 'c> nom::Compare<&'c crate::StringData<'b>> for crate::StringData<'
     }
 }
 
-impl<'b> nom::Compare<&'b [u8]> for crate::StringData<'_> {
-    #[inline]
-    #[allow(clippy::min_ident_chars)]
-    fn compare(&self, t: &'b [u8]) -> nom::CompareResult {
-        nom::Compare::<&'b [u8]>::compare(&self.as_bytes(), t)
-    }
-
-    #[inline]
-    #[allow(clippy::min_ident_chars)]
-    fn compare_no_case(&self, t: &'b [u8]) -> nom::CompareResult {
-        nom::Compare::<&'b [u8]>::compare_no_case(&self.as_bytes(), t)
-    }
-}
-
 impl<'b> nom::Compare<&'b str> for crate::StringData<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
@@ -91,13 +49,6 @@ impl<'b> nom::Compare<&'b str> for crate::StringData<'_> {
     }
 }
 
-impl<'b> nom::FindSubstring<crate::ByteData<'b>> for crate::StringData<'_> {
-    #[inline]
-    fn find_substring(&self, substr: crate::ByteData<'b>) -> Option<usize> {
-        nom::FindSubstring::find_substring(&self.as_bytes(), substr.as_slice())
-    }
-}
-
 impl<'b> nom::FindSubstring<crate::StringData<'b>> for crate::StringData<'_> {
     #[inline]
     fn find_substring(&self, substr: crate::StringData<'b>) -> Option<usize> {
@@ -105,24 +56,10 @@ impl<'b> nom::FindSubstring<crate::StringData<'b>> for crate::StringData<'_> {
     }
 }
 
-impl<'b: 'c, 'c> nom::FindSubstring<&'c crate::ByteData<'b>> for crate::StringData<'_> {
-    #[inline]
-    fn find_substring(&self, substr: &'c crate::ByteData<'b>) -> Option<usize> {
-        nom::FindSubstring::find_substring(&self.as_bytes(), substr.as_slice())
-    }
-}
-
 impl<'b: 'c, 'c> nom::FindSubstring<&'c crate::StringData<'b>> for crate::StringData<'_> {
     #[inline]
     fn find_substring(&self, substr: &'c crate::StringData<'b>) -> Option<usize> {
         nom::FindSubstring::find_substring(&self.as_str(), substr.as_str())
-    }
-}
-
-impl<'b> nom::FindSubstring<&'b [u8]> for crate::StringData<'_> {
-    #[inline]
-    fn find_substring(&self, substr: &'b [u8]) -> Option<usize> {
-        nom::FindSubstring::find_substring(&self.as_bytes(), substr)
     }
 }
 
@@ -174,14 +111,14 @@ impl nom::HexDisplay for crate::StringData<'_> {
     }
 }
 
-impl nom::InputIter for crate::StringData<'_> {
+impl<'a> nom::InputIter for crate::StringData<'a> {
     type Item = char;
-    type Iter = core::iter::Enumerate<Self>;
+    type Iter = crate::DynamicUtf8CharIndices<crate::StringData<'a>>;
     type IterElem = Self;
 
     #[inline]
     fn iter_indices(&self) -> Self::Iter {
-        Iterator::enumerate(self.clone())
+        crate::DynamicUtf8CharIndices::new(self.clone())
     }
 
     #[inline]
@@ -254,7 +191,7 @@ impl nom::InputTakeAtPosition for crate::StringData<'_> {
         for (i, b) in self.as_str().char_indices() {
             if predicate(b) {
                 if i == 0 {
-                    return Err(nom::Err::Failure(E::from_error_kind(self.clone(), e)));
+                    return Err(nom::Err::Error(E::from_error_kind(self.clone(), e)));
                 }
                 return Ok((self.sliced(i..), self.sliced(..i)));
             }
@@ -291,7 +228,7 @@ impl nom::InputTakeAtPosition for crate::StringData<'_> {
         for (i, b) in self.as_str().char_indices() {
             if predicate(b) {
                 if i == 0 {
-                    return Err(nom::Err::Failure(E::from_error_kind(self.clone(), e)));
+                    return Err(nom::Err::Error(E::from_error_kind(self.clone(), e)));
                 }
                 return Ok((self.sliced(i..), self.sliced(..i)));
             }

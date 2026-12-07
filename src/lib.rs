@@ -22,7 +22,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(
     all(feature = "nightly", feature = "core_io_borrowed_buf"),
-    feature(core_io_borrowed_buf)
+    feature(core_io, core_io_borrowed_buf)
 )]
 #![warn(clippy::pedantic, clippy::nursery, clippy::cargo)]
 #![allow(clippy::missing_docs_in_private_items)]
@@ -30,7 +30,6 @@
 #![warn(
     clippy::alloc_instead_of_core,
     clippy::allow_attributes,
-    clippy::allow_attributes_without_reason,
     clippy::as_underscore,
     clippy::assertions_on_result_states,
     clippy::clone_on_ref_ptr,
@@ -92,7 +91,6 @@
     clippy::string_add,
     clippy::string_lit_chars_any,
     clippy::string_slice,
-    clippy::string_to_string,
     clippy::tests_outside_test_module,
     clippy::todo,
     clippy::try_err,
@@ -112,7 +110,7 @@
     missing_abi,
     missing_docs,
     missing_copy_implementations,
-    missing_crate_level_docs,
+    rustdoc::missing_crate_level_docs,
     missing_debug_implementations,
     missing_unsafe_on_extern
 )]
@@ -133,9 +131,14 @@
     unnameable_types,
     unreachable_pub
 )]
+#![allow(clippy::allow_attributes_without_reason, clippy::redundant_pub_crate, clippy::inline_always)]
+#![allow(clippy::allow_attributes)]
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
+
+#[cfg(feature = "alloc")]
+mod refcount;
 
 mod bytedata;
 use core::panic;
@@ -147,6 +150,9 @@ pub use byte_string_render::*;
 
 mod char_indicies;
 pub use char_indicies::*;
+
+mod byte_len;
+pub use byte_len::*;
 
 #[cfg(feature = "alloc")]
 #[cfg_attr(docsrs, doc(cfg(feature = "alloc")))]
@@ -180,8 +186,7 @@ mod std;
 mod macros;
 #[cfg(feature = "macros")]
 #[cfg_attr(docsrs, doc(cfg(feature = "macros")))]
-#[allow(unused_imports)]
-#[allow(unreachable_pub)]
+#[allow(unused_imports, unreachable_pub)]
 pub use self::macros::*;
 
 mod byte_chunk;
@@ -204,7 +209,8 @@ pub mod external;
 
 #[cfg(not(feature = "alloc"))]
 mod external {
-    pub(crate) const KIND_EXT_BYTES: u8 = 0b0000_0011;
+    pub(crate) const KIND_EXT_BYTES_BOXED: u8 = 0b0000_0011;
+    pub(crate) const KIND_EXT_BYTES_INLINE: u8 = 0b0000_0010;
 }
 
 #[cfg(feature = "arbitrary_1")]
@@ -381,6 +387,8 @@ impl<'a> StrSliceResult<'a> {
     /// Will panic if the slice was [`StrSliceResult::OutOfBounds`] or would result in [`StrSliceResult::InvalidUtf8`].
     #[must_use]
     #[inline]
+    #[track_caller]
+    #[allow(clippy::panic)]
     pub const fn unwrap(self) -> &'a str {
         match self {
             StrSliceResult::Success(st) => st,
@@ -426,11 +434,13 @@ pub const fn const_slice_str(data: &'_ str, range: core::ops::Range<usize>) -> S
     if start > end || end > data.len() {
         return StrSliceResult::OutOfBounds;
     }
-    if start != 0 && data[start] & 0b1100_0000 == 0b1000_0000 {
-        return StrSliceResult::InvalidUtf8;
-    }
-    if end != data.len() && data[end] & 0b1100_0000 == 0b1000_0000 {
-        return StrSliceResult::InvalidUtf8;
+    if start != end {
+        if start != 0 && data[start] & 0b1100_0000 == 0b1000_0000 {
+            return StrSliceResult::InvalidUtf8;
+        }
+        if end != data.len() && data[end] & 0b1100_0000 == 0b1000_0000 {
+            return StrSliceResult::InvalidUtf8;
+        }
     }
     // SAFETY: the range is within bounds
     let data = unsafe { data.as_ptr().add(start) };
@@ -528,10 +538,10 @@ pub const fn const_split_once_byte(haystack: &'_ [u8], needle: u8) -> Option<(&'
 #[inline]
 #[must_use]
 pub const fn const_find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    let mut pos = 0;
-    if needle.len() > haystack.len() {
+    if haystack.is_empty() || needle.is_empty() || needle.len() > haystack.len() {
         return None;
     }
+    let mut pos = 0;
     let max_start = haystack.len() - needle.len();
     loop {
         // SAFETY: the position is within bounds
@@ -547,6 +557,19 @@ pub const fn const_find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         }
         return Some(pos);
     }
+}
+
+/// Helper function to find the first position of a subsequence of bytes.
+#[inline]
+#[must_use]
+pub fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if haystack.is_empty() || needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    if needle.len() == 1 {
+        return memchr::memchr(needle[0], haystack);
+    }
+    memchr::memmem::find(haystack, needle)
 }
 
 /// Helper function to split a constant sequence of bytes on a specific sequence of bytes.
@@ -592,10 +615,11 @@ pub const fn const_split_once_str<'a>(
     }
 }
 
-/// Helper function to get the next UTF-8 char from a byte slice.
+/// Helper function to get the next UTF-8-like char from a byte slice.
 /// Returns the value of the first char and the number of bytes the code point is encoded at.
 ///
 /// Returns `(0, 0)` if the input is empty or if the next value incorrectly encodes a code point.
+/// The returned value may represent a surrogate code point, an overlong encoding, or a "code point" in the range U+110000 - U+1FFFFF.
 #[inline]
 #[must_use]
 pub const fn const_utf8_char_next(data: &[u8]) -> (u32, u32) {
@@ -632,6 +656,62 @@ pub const fn const_utf8_char_next(data: &[u8]) -> (u32, u32) {
     }
     #[allow(clippy::cast_possible_truncation)]
     (value, 1 + len as u32)
+}
+
+/// Convert a `Bound::Excluded` start bound into an inclusive start index.
+///
+/// # Panics
+///
+/// Panics if `start == usize::MAX`, matching the behavior of slice indexing in `core`.
+#[inline]
+#[track_caller]
+pub(crate) const fn bound_excluded_start(start: usize) -> usize {
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    #[allow(clippy::panic)]
+    const fn overflow() -> ! {
+        panic!("attempted to index slice from after maximum usize");
+    }
+    match start.checked_add(1) {
+        Some(start) => start,
+        None => overflow(),
+    }
+}
+
+/// Convert a `Bound::Included` end bound into an exclusive end index.
+///
+/// # Panics
+///
+/// Panics if `end == usize::MAX`, matching the behavior of slice indexing in `core`.
+#[inline]
+#[track_caller]
+pub(crate) const fn bound_included_end(end: usize) -> usize {
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    #[allow(clippy::panic)]
+    const fn overflow() -> ! {
+        panic!("attempted to index slice up to maximum usize");
+    }
+    match end.checked_add(1) {
+        Some(end) => end,
+        None => overflow(),
+    }
+}
+
+/// Specifies how the needle should be treated when splitting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[repr(u8)]
+pub enum NeedleSplitMode {
+    /// Remove the needle from all yielded items.
+    Remove,
+    /// Keep the needle at the start of all yielded items except the first.
+    KeepStart,
+    /// Keep the needle at the end of all yielded items.
+    /// The last item may not include the needle if the input does not end with the needle.
+    KeepEnd
 }
 
 #[cfg(test)]

@@ -58,14 +58,15 @@ impl<'a> Arbitrary<'a> for StringData<'a> {
                 for ch in it {
                     let ch = ch?;
                     buffer.reserve(4);
-                    buffer.apply_unfilled(|buf| {
-                        // SAFETY: The bytes may be uninitialized, but we are about to fill them.
-                        let buf = unsafe {
-                            &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8])
-                        };
-                        let encoded = ch.encode_utf8(buf);
-                        ((), encoded.len())
-                    });
+                    // SAFETY: `apply_unfilled_uninit` requires the caller to ensure the buffer is properly allocated and uninitialized.
+                    unsafe {
+                        buffer.apply_unfilled_uninit(|buf| {
+                            // (inside the outer `unsafe` block) the bytes may be uninitialized, but they are only written to before being reported as filled.
+                            let buf = &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]);
+                            let encoded = ch.encode_utf8(buf);
+                            ((), encoded.len())
+                        });
+                    }
                 }
                 #[allow(clippy::unwrap_used)]
                 Ok(StringData::try_from_bytedata(ByteData::from_shared(buffer.build())).unwrap())
@@ -109,14 +110,15 @@ impl<'a> Arbitrary<'a> for StringData<'a> {
                 let mut buffer = crate::SharedBytesBuilder::new();
                 while let Ok(ch) = <char as Arbitrary>::arbitrary(&mut u) {
                     buffer.reserve(4);
-                    buffer.apply_unfilled(|buf| {
-                        // SAFETY: The bytes may be uninitialized, but we are about to fill them.
-                        let buf = unsafe {
-                            &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8])
-                        };
-                        let encoded = ch.encode_utf8(buf);
-                        ((), encoded.len())
-                    });
+                    // SAFETY: `apply_unfilled` requires the caller to ensure the buffer is properly allocated and uninitialized.
+                    unsafe {
+                        buffer.apply_unfilled_uninit(|buf| {
+                            // (inside the outer `unsafe` block) the bytes may be uninitialized, but they are only written to before being reported as filled.
+                            let buf = &mut *(buf as *mut [core::mem::MaybeUninit<u8>] as *mut [u8]);
+                            let encoded = ch.encode_utf8(buf);
+                            ((), encoded.len())
+                        });
+                    }
                 }
                 #[allow(clippy::unwrap_used)]
                 Ok(StringData::try_from_bytedata(ByteData::from_shared(buffer.build())).unwrap())

@@ -7,7 +7,7 @@ use crate::SharedBytesBuilder;
 unsafe impl bytes::BufMut for SharedBytesBuilder {
     #[inline]
     fn remaining_mut(&self) -> usize {
-        (0xFFFF_FFFF - self.off) as usize
+        self.max_available()
     }
 
     #[inline]
@@ -63,6 +63,9 @@ unsafe impl bytes::BufMut for SharedBytesBuilder {
 
     #[inline]
     fn put_bytes(&mut self, val: u8, cnt: usize) {
+        if cnt == 0 {
+            return;
+        }
         assert!(
             cnt <= self.remaining_mut(),
             "SharedBytesBuilder::put_bytes: index out of bounds"

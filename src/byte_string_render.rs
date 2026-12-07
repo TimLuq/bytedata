@@ -72,19 +72,28 @@ impl core::fmt::Display for ByteStringRender<'_> {
     #[inline]
     #[allow(clippy::min_ident_chars)]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        for &by in self.0 {
+        let mut slic = self.0;
+        while !slic.is_empty() {
+            // length of the leading run of bytes that can be written verbatim
+            let safe = slic.iter().position(|b| *b == b'\\' || *b == b'"' || !(32..127).contains(b)).unwrap_or(slic.len());
+            if safe != 0 {
+                let (printable, rest) = slic.split_at(safe);
+                // SAFETY: `printable` contains only ASCII-7 printable characters, so it is valid UTF-8.
+                let dat = unsafe { core::str::from_utf8_unchecked(printable) };
+                f.write_str(dat)?;
+                slic = rest;
+                continue;
+            }
+            #[allow(clippy::unwrap_used)]
+            let (by, rest) = slic.split_first().unwrap();
+            let by = *by;
+            slic = rest;
             match by {
                 b'\\' => f.write_str("\\\\")?,
                 b'"' => f.write_str("\\\"")?,
                 b'\n' => f.write_str("\\n")?,
                 b'\r' => f.write_str("\\r")?,
                 b'\t' => f.write_str("\\t")?,
-                by if (32..127).contains(&by) => {
-                    let by = [by];
-                    // SAFETY: `by` is ASCII-7.
-                    let dat = unsafe { core::str::from_utf8_unchecked(&by) };
-                    f.write_str(dat)?;
-                }
                 by => f.write_fmt(format_args!("\\x{by:02x}"))?,
             }
         }
@@ -92,22 +101,35 @@ impl core::fmt::Display for ByteStringRender<'_> {
     }
 }
 
-#[allow(clippy::redundant_pub_crate)]
-pub(crate) fn lower_hex_slice(sl: &[u8], fmt: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+/// Writes `sl` as hex digits, left-padded with zeros to the formatter's width, using a few large writes.
+fn hex_slice(sl: &[u8], fmt: &mut core::fmt::Formatter<'_>, digits: &[u8; 16]) -> core::fmt::Result {
+    const ZEROS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
     if let Some(w) = fmt.width() {
-        let mul = sl.len() << 1_u8;
-        if w > mul {
-            for _ in 0..w - mul {
-                core::fmt::Write::write_str(fmt, "0")?;
-            }
+        let mut pad = w.saturating_sub(sl.len().saturating_mul(2));
+        #[allow(clippy::string_slice)]
+        while pad != 0 {
+            let n = pad.min(ZEROS.len());
+            fmt.write_str(&ZEROS[..n])?;
+            pad -= n;
         }
     }
-    let mut i = 0;
-    while i < sl.len() {
-        write!(fmt, "{:02x}", sl[i])?;
-        i += 1;
+    let mut buf = [0_u8; 128];
+    for part in sl.chunks(buf.len() >> 1) {
+        let mut i = 0;
+        for &by in part {
+            buf[i] = digits[(by >> 4_u8) as usize];
+            buf[i + 1] = digits[(by & 0xF) as usize];
+            i += 2;
+        }
+        // SAFETY: `buf[..i]` only contains ASCII hex digits.
+        fmt.write_str(unsafe { core::str::from_utf8_unchecked(&buf[..i]) })?;
     }
     Ok(())
+}
+
+#[allow(clippy::redundant_pub_crate)]
+pub(crate) fn lower_hex_slice(sl: &[u8], fmt: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+    hex_slice(sl, fmt, b"0123456789abcdef")
 }
 
 impl core::fmt::LowerHex for ByteStringRender<'_> {
@@ -120,20 +142,7 @@ impl core::fmt::LowerHex for ByteStringRender<'_> {
 
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn upper_hex_slice(sl: &[u8], fmt: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-    if let Some(w) = fmt.width() {
-        let mul = sl.len() << 1_u8;
-        if w > mul {
-            for _ in 0..w - mul {
-                core::fmt::Write::write_str(fmt, "0")?;
-            }
-        }
-    }
-    let mut i = 0;
-    while i < sl.len() {
-        write!(fmt, "{:02X}", sl[i])?;
-        i += 1;
-    }
-    Ok(())
+    hex_slice(sl, fmt, b"0123456789ABCDEF")
 }
 
 impl core::fmt::UpperHex for ByteStringRender<'_> {
@@ -214,15 +223,15 @@ mod tests {
         {
             let data = b"Hello, World!";
             let rendered = ByteStringRender::from_slice(data);
-            assert_eq!(alloc::format!("{}", &rendered), "Hello, World!");
-            assert_eq!(alloc::format!("{:?}", &rendered), r#"b"Hello, World!""#);
+            assert_eq!(alloc::format!("{rendered}"), "Hello, World!");
+            assert_eq!(alloc::format!("{rendered:?}"), r#"b"Hello, World!""#);
         };
 
         {
             let data = b"Hello, \nWorld!";
             let rendered = ByteStringRender::from_slice(data);
-            assert_eq!(alloc::format!("{}", &rendered), r"Hello, \nWorld!");
-            assert_eq!(alloc::format!("{:?}", &rendered), r#"b"Hello, \nWorld!""#);
+            assert_eq!(alloc::format!("{rendered}"), r"Hello, \nWorld!");
+            assert_eq!(alloc::format!("{rendered:?}"), r#"b"Hello, \nWorld!""#);
         };
     }
 }

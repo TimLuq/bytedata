@@ -118,7 +118,8 @@ impl<'a, 'b> DrainChars<'a, 'b> {
     ) -> Self {
         let ptr = queue as *mut super::StringQueue<'a>;
         let queue = queue.bytes().skip(start).take(end - start);
-        let queue = super::CharIter::from_byte_iter(queue);
+        // SAFETY: `queue` is a valid iterator operating over string chunks
+        let queue = unsafe { super::CharIter::from_byte_iter(queue) };
         let queue = Some(queue);
         Self {
             ptr,

@@ -46,7 +46,7 @@ impl<'a> Utf8CharIndices<'a> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the next byte sequence is not a valid UTF-8 character.
+    /// Returns an error if the next byte sequence is not a valid UTF-8 character nor an overlong encoding.
     /// This also means that an error is returned if the input is empty, in which case the error length is `0`.
     #[inline]
     pub const fn next_const(mut self) -> Result<(Self, usize, char), (Self, Utf8CharError)> {
@@ -162,6 +162,55 @@ impl core::iter::Iterator for Utf8CharIndices<'_> {
 }
 
 impl core::iter::FusedIterator for Utf8CharIndices<'_> {}
+
+/// An iterator over the characters of an underlying iterator, yielding the byte offset and the character.
+/// 
+/// The byte offset assumes that the chars are valid UTF-8 characters and not overlong encodings or replacements.
+#[derive(Clone, Debug, Default)]
+pub struct DynamicUtf8CharIndices<I: Iterator<Item = char>> {
+    iter: I,
+    offset: usize,
+}
+impl<I: Iterator<Item = char>> DynamicUtf8CharIndices<I> {
+    /// Creates a new `DynamicUtf8CharIndices` iterator from the given character iterator.
+    #[inline]
+    pub const fn new(iter: I) -> Self {
+        Self { iter, offset: 0 }
+    }
+
+    /// Returns the underlying character iterator, consuming the `DynamicUtf8CharIndices`.
+    #[inline]
+    pub fn into_inner(self) -> I {
+        self.iter
+    }
+}
+impl<I: Iterator<Item = char>> core::iter::Iterator for DynamicUtf8CharIndices<I> {
+    type Item = (usize, char);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.iter.next().map(|ch| {
+            let offset = self.offset;
+            self.offset = self.offset.checked_add(ch.len_utf8()).expect("overflow in offset");
+            (offset, ch)
+        })
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.size_hint()
+    }
+}
+impl<I: Iterator<Item = char> + core::iter::FusedIterator> core::iter::FusedIterator for DynamicUtf8CharIndices<I> {}
+impl<I: Iterator<Item = char> + core::iter::ExactSizeIterator> core::iter::ExactSizeIterator for DynamicUtf8CharIndices<I> {}
+impl<I: Iterator<Item = char>> core::ops::Deref for DynamicUtf8CharIndices<I> {
+    type Target = I;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.iter
+    }
+}
 
 #[cfg(test)]
 mod tests {

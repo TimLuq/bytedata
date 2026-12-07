@@ -27,12 +27,19 @@ impl SharedStrBuilder {
         }
     }
 
+    /// Returns the maximum number of additional bytes that can be written to the buffer.
+    #[inline]
+    #[must_use]
+    pub const fn max_available(&self) -> usize {
+        self.inner.max_available()
+    }
+
     /// Appends the given byte to the shared string.
     #[inline]
     pub fn push(&mut self, ch: char) {
         #[allow(clippy::uninit_assumed_init, invalid_value)]
         // Safety: `buf` is a 4-byte buffer, which is enough to encode any Unicode scalar value.
-        let mut buf: [u8; 4] = unsafe { core::mem::MaybeUninit::uninit().assume_init() };
+        let mut buf: [u8; 4] = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
         let buf = ch.encode_utf8(&mut buf);
         self.inner.extend_from_slice(buf.as_bytes());
     }
@@ -51,7 +58,7 @@ impl SharedStrBuilder {
 
     /// Clear the buffer.
     #[inline]
-    pub fn clear(&mut self) {
+    pub const fn clear(&mut self) {
         self.inner.clear();
     }
 
@@ -130,6 +137,49 @@ impl SharedStrBuilder {
     pub const fn into_shared_bytes_builder(self) -> SharedBytesBuilder {
         // Safety: The memory layout of `SharedStrBuilder` and `SharedBytesBuilder` is the same.
         unsafe { core::mem::transmute::<Self, SharedBytesBuilder>(self) }
+    }
+
+    /// Apply a function to the unused reserved bytes.
+    ///
+    /// The function is passed a mutable slice of `MaybeUninit<u8>` and returns a tuple of the return value and the number of bytes filled.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the `fun` function returns a length greater than the reserved capacity.
+    /// 
+    /// # Safety
+    ///
+    /// The caller must ensure that the function initializes every byte up to the returned length, that those bytes form valid UTF-8,
+    /// and that it does not read uninitialized memory.
+    #[inline]
+    pub unsafe fn apply_unfilled_uninit<R, F>(&mut self, fun: F) -> R
+    where
+        F: FnOnce(&mut [core::mem::MaybeUninit<u8>]) -> (R, usize),
+    {
+        // SAFETY: the caller must ensure that the function initializes every byte up to the returned length and that those bytes form valid UTF-8.
+        unsafe { self.inner.apply_unfilled_uninit(fun) }
+    }
+
+    /// Apply a function to the unused reserved bytes in an async context.
+    ///
+    /// The function is passed a pinned mutable slice of `MaybeUninit<u8>` and returns a future that when ready outputs a tuple of the final return value and the number of bytes filled.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the `fun` function returns a length greater than the reserved capacity.
+    /// 
+    /// # Safety
+    ///
+    /// The caller must ensure that the function initializes every byte up to the returned length, that those bytes form valid UTF-8,
+    /// and that it does not read uninitialized memory.
+    #[inline]
+    pub async unsafe fn apply_unfilled_uninit_async<'l, R, Fut, Fun>(&'l mut self, fun: Fun) -> R
+    where
+        Fut: core::future::Future<Output = (R, usize)> + Send + 'l,
+        Fun: (FnOnce(core::pin::Pin<&'l mut [core::mem::MaybeUninit<u8>]>) -> Fut) + Send + 'l,
+    {
+        // SAFETY: the caller must ensure that the function initializes every byte up to the returned length and that those bytes form valid UTF-8.
+        unsafe { self.inner.apply_unfilled_uninit_async(fun) }.await
     }
 }
 

@@ -8,7 +8,7 @@ use crate::StringData;
 
 impl<'a> FromSql<'a> for StringData<'a> {
     #[inline]
-    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<StringData<'a>, Box<dyn Error + Sync + Send>> {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn Error + Sync + Send>> {
         <&str as FromSql>::from_sql(ty, raw).map(StringData::from_borrowed)
     }
 
@@ -20,8 +20,8 @@ impl<'a> FromSql<'a> for StringData<'a> {
 
 impl ToSql for StringData<'_> {
     #[inline]
-    fn to_sql(&self, ty: &Type, w: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
-        <&str as ToSql>::to_sql(&self.as_str(), ty, w)
+    fn to_sql(&self, ty: &Type, out: &mut BytesMut) -> Result<IsNull, Box<dyn Error + Sync + Send>> {
+        <&str as ToSql>::to_sql(&self.as_str(), ty, out)
     }
 
     #[inline]
@@ -29,6 +29,7 @@ impl ToSql for StringData<'_> {
         <&str as ToSql>::accepts(ty)
     }
 
+    #[inline]
     fn to_sql_checked(
         &self,
         ty: &Type,

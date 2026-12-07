@@ -1,8 +1,8 @@
 [package]
 name = "bytedata"
-version = "0.1.22"
-edition = "2021"
-rust-version = "1.83"
+version = "0.1.23"
+edition = "2024"
+rust-version = "1.88"
 description = "Representation of a byte slice that is either static, borrowed, or shared."
 license = "MIT OR LGPL-3.0-or-later"
 repository = "https://github.com/TimLuq/bytedata/"
@@ -13,8 +13,10 @@ keywords = ["arc", "buffers", "zero-copy", "io"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+memchr = { version = "2.8.3", default-features = false }
+
 arbitrary_1 = { package = "arbitrary", version = "1", optional = true, default-features = false }
-bytes_1 = { package = "bytes", version = "^1.12.0", optional = true, default-features = false }
+bytes_1 = { package = "bytes", version = "^1.12.2", optional = true, default-features = false }
 http-body_04 = { package = "http-body", version = "0.4.5", optional = true }
 http-body_1 = { package = "http-body", version = "1", optional = true }
 http_02 = { package = "http", version = "0.2.4", optional = true }
@@ -32,7 +34,7 @@ serde_1 = { package = "serde", version = "1.0.0", default-features = false, feat
 default = ["macros"]
 
 ## Feature that enables allocating byte data. Without this feature, only borrowed bytes and 14-byte data or less can be used.
-alloc = ["serde_1?/alloc"]
+alloc = ["serde_1?/alloc", "memchr/alloc"]
 ## Chunks is always enabled, but is still a feature for backwards compatibility. *Deprecated*
 chunk = []
 ## Exposes a trait and a static implementation for interning of byte/str data.
@@ -42,19 +44,23 @@ macros = []
 ## Exposes structures `ByteQueue` and `StringQueue` for efficient pushing and popping of byte/str data.
 queue = []
 ## Implements traits from `std`.
-std = ["alloc", "bytes_1?/std"]
+std = ["alloc", "bytes_1?/std", "memchr/std"]
 
 nightly = []
 core_io_borrowed_buf = []
 
 ## Makes implementations of `Buf` and `BufMut` form `bytes@1` for relevant types. Also makes optimizations for conversion between `Bytes` and `ByteData`.
 bytes_1 = ["dep:bytes_1"]
-## Removes some optimizations for `Bytes` and `ByteData` conversion, due to `bytes` not having neither an exposed nor stable API for this. This can be activated in case `bytes` makes a change which causes the converted data to be incorrect or segfault.
+## Forcefully removes some optimizations for `Bytes` and `ByteData` conversion, due to `bytes` not having neither an exposed nor stable API for this. This can be activated in case `bytes` makes a change which causes the converted data to be incorrect or segfault.
 bytes_1_safe = ["bytes_1"]
+## Opt-in to unsafe optimizations for `Bytes` that may break in the future
+bytes_1_unsafe = ["bytes_1"]
 
 http-body_04 = ["dep:http-body_04", "dep:http_02", "bytes_1"]
 http-body_1 = ["dep:http-body_1", "http_1", "bytes_1"]
 http_1 = ["dep:http_1", "bytes_1"]
+
+nom_7 = ["dep:nom_7", "alloc"]
 
 postgres-types_02 = ["dep:postgres-types_02", "bytes_1", "alloc"]
 

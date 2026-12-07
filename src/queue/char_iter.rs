@@ -28,28 +28,10 @@ impl<'a, 'b> CharIter<'a, 'b> {
 impl<'a, 'b> Iterator for CharIter<'a, 'b> {
     type Item = char;
 
-    #[allow(clippy::missing_inline_in_public_items)]
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let b0 = self.bytes.next()?;
-        #[allow(clippy::cast_lossless)]
-        let (mut ch, expects) = match b0 {
-            b0 if b0 & 0b1000_0000 == 0 => (b0 as u32, 0_u8),
-            b0 if b0 & 0b1110_0000 == 0b1100_0000 => (b0 as u32 & 0b0001_1111, 1_u8),
-            b0 if b0 & 0b1111_0000 == 0b1110_0000 => (b0 as u32 & 0b0000_1111, 2_u8),
-            b0 if b0 & 0b1111_1000 == 0b1111_0000 => (b0 as u32 & 0b0000_0111, 3_u8),
-            _ => return None,
-        };
-        #[allow(clippy::cast_lossless)]
-        for _ in 0..expects {
-            let by: u8 = self.bytes.next()?;
-            debug_assert!(
-                by & 0b1100_0000 == 0b1000_0000,
-                "CharIter: Invalid UTF-8 continuation byte"
-            );
-            ch = (ch << 6_u8) | (by as u32 & 0b0011_1111);
-        }
-        // SAFETY: `ch` is a valid Unicode code point.
-        Some(unsafe { core::char::from_u32_unchecked(ch) })
+        // SAFETY: the chunks are made up of strings
+        unsafe { self.bytes.next_char() }.map(|(ch, _)| ch)
     }
 
     #[inline]
@@ -61,15 +43,19 @@ impl<'a, 'b> Iterator for CharIter<'a, 'b> {
     }
 }
 
+/// Alias for `CharIndices`. Use `CharIndices` instead.
+#[deprecated(note = "Use `CharIndices` instead", since = "0.1.23")]
+pub type CharIndecies<'a, 'b> = CharIndices<'a, 'b>;
+
 /// An iterator over the characters of a [`StringQueue`].
 #[allow(missing_debug_implementations)]
 #[derive(Clone)]
-pub struct CharIndecies<'a, 'b> {
+pub struct CharIndices<'a, 'b> {
     bytes: super::ByteIter<'a, 'b>,
     offset: usize,
 }
 
-impl<'a, 'b> CharIndecies<'a, 'b> {
+impl<'a, 'b> CharIndices<'a, 'b> {
     #[inline]
     pub(super) fn new(queue: &'b StringQueue<'a>) -> Self {
         Self {
@@ -84,34 +70,16 @@ impl<'a, 'b> CharIndecies<'a, 'b> {
     clippy::needless_lifetimes,
     clippy::elidable_lifetime_names
 )]
-impl<'a, 'b> Iterator for CharIndecies<'a, 'b> {
+impl<'a, 'b> Iterator for CharIndices<'a, 'b> {
     type Item = (usize, char);
 
     #[allow(clippy::missing_inline_in_public_items)]
     fn next(&mut self) -> Option<Self::Item> {
-        let b0 = self.bytes.next()?;
+        // SAFETY: the chunks are made up of strings
+        let (ch, ln) = unsafe { self.bytes.next_char()? };
         let pre = self.offset;
-        self.offset += 1;
-        #[allow(clippy::cast_lossless)]
-        let (mut ch, expects) = match b0 {
-            b0 if b0 & 0b1000_0000 == 0 => (b0 as u32, 0_u8),
-            b0 if b0 & 0b1110_0000 == 0b1100_0000 => (b0 as u32 & 0b0001_1111, 1),
-            b0 if b0 & 0b1111_0000 == 0b1110_0000 => (b0 as u32 & 0b0000_1111, 2),
-            b0 if b0 & 0b1111_1000 == 0b1111_0000 => (b0 as u32 & 0b0000_0111, 3),
-            _ => return None,
-        };
-        #[allow(clippy::cast_lossless)]
-        for _ in 0..expects {
-            let by: u8 = self.bytes.next()?;
-            self.offset += 1;
-            debug_assert!(
-                by & 0b1100_0000 == 0b1000_0000,
-                "CharIter: Invalid UTF-8 continuation byte"
-            );
-            ch = (ch << 6_u8) | (by as u32 & 0b0011_1111);
-        }
-        // SAFETY: `ch` is a valid Unicode code point.
-        Some((pre, unsafe { core::char::from_u32_unchecked(ch) }))
+        self.offset = pre + ln as usize;
+        Some((pre, ch))
     }
 
     #[inline]
@@ -142,27 +110,40 @@ impl<'a> OwnedCharIter<'a> {
 impl Iterator for OwnedCharIter<'_> {
     type Item = char;
 
-    #[allow(clippy::missing_inline_in_public_items)]
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        let b0 = self.bytes.next()?;
-        #[allow(clippy::cast_lossless)]
-        let (mut ch, expects) = match b0 {
-            b0 if b0 & 0b1000_0000 == 0 => (b0 as u32, 0_u8),
-            b0 if b0 & 0b1110_0000 == 0b1100_0000 => (b0 as u32 & 0b0001_1111, 1_u8),
-            b0 if b0 & 0b1111_0000 == 0b1110_0000 => (b0 as u32 & 0b0000_1111, 2_u8),
-            b0 if b0 & 0b1111_1000 == 0b1111_0000 => (b0 as u32 & 0b0000_0111, 3_u8),
-            _ => return None,
-        };
-        #[allow(clippy::cast_lossless)]
-        for _ in 0..expects {
-            let by = self.bytes.next()?;
-            debug_assert!(
-                by & 0b1100_0000 == 0b1000_0000,
-                "CharIter: Invalid UTF-8 continuation byte"
-            );
-            ch = (ch << 6_u8) | (by as u32 & 0b0011_1111);
+        // SAFETY: the chunks are made up of strings
+        Some(unsafe { self.bytes.next_char() }?.0)
+    }
+}
+
+/// An iterator over the characters of a [`StringQueue`].
+#[allow(missing_debug_implementations)]
+#[derive(Clone)]
+pub struct OwnedCharIndices<'a> {
+    bytes: super::OwnedByteIter<'a>,
+    offset: usize,
+}
+
+impl<'a> OwnedCharIndices<'a> {
+    #[inline]
+    pub(super) const fn new(queue: StringQueue<'a>) -> Self {
+        Self {
+            bytes: super::OwnedByteIter::new(queue.into_bytequeue()),
+            offset: 0,
         }
-        // SAFETY: `ch` is a valid Unicode code point.
-        Some(unsafe { core::char::from_u32_unchecked(ch) })
+    }
+}
+
+impl Iterator for OwnedCharIndices<'_> {
+    type Item = (usize, char);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        // SAFETY: the chunks are made up of strings
+        let (ch, ln) = unsafe { self.bytes.next_char() }?;
+        let pre = self.offset;
+        self.offset = pre + ln as usize;
+        Some((pre, ch))
     }
 }
