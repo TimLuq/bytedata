@@ -464,8 +464,7 @@ impl SharedBytesBuilder {
     ///
     /// # Correct usage
     ///
-    /// The slice is zero-filled before `fun` is called, so every byte starts out initialized.
-    /// `fun` must not write [`MaybeUninit::uninit()`](core::mem::MaybeUninit::uninit) (or otherwise de-initialize)
+    /// `fun` must not read uninitialized bytes or write [`MaybeUninit::uninit()`](core::mem::MaybeUninit::uninit) (or otherwise de-initialize)
     /// any of the first `n` bytes, where `n` is the length it returns; those bytes are exposed as initialized data afterwards.
     /// This method will become `unsafe` (or take `&mut [u8]`) in the next breaking release.
     #[deprecated(note = "Use `apply_unfilled_uninit` instead", since = "0.1.23")]
@@ -479,7 +478,7 @@ impl SharedBytesBuilder {
         #[allow(clippy::multiple_unsafe_ops_per_block)]
         unsafe {
             self.apply_unfilled_uninit(|data| {
-                core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len());
+                // core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len());
                 fun(data)
             })
         }
@@ -534,8 +533,7 @@ impl SharedBytesBuilder {
     ///
     /// # Correct usage
     ///
-    /// The slice is zero-filled before `fun` is called, so every byte starts out initialized.
-    /// `fun` must not write [`MaybeUninit::uninit()`](core::mem::MaybeUninit::uninit) (or otherwise de-initialize)
+    /// `fun` must not read uninitialized bytes or write [`MaybeUninit::uninit()`](core::mem::MaybeUninit::uninit) (or otherwise de-initialize)
     /// any of the first `n` bytes, where `n` is the length it returns; those bytes are exposed as initialized data afterwards.
     /// This method will become `unsafe` (or take `&mut [u8]`) in the next breaking release.
     #[deprecated(note = "Use `apply_unfilled_uninit_async` instead", since = "0.1.23")]
@@ -550,7 +548,7 @@ impl SharedBytesBuilder {
         unsafe { self.apply_unfilled_uninit_async(|data| {
             // `[MaybeUninit<u8>]` is `Unpin`, so the pinned slice can be unpinned to zero it out.
             let data = core::pin::Pin::get_mut(data);
-            core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len());
+            // core::ptr::write_bytes(data.as_mut_ptr(), 0, data.len());
             // then re-pin the slice before passing it to the user function.
             let data = core::pin::Pin::new(data);
             fun(data)
